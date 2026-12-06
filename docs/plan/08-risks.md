@@ -1,0 +1,172 @@
+# 08 — Risks, limits, open questions
+
+## Risk register
+
+Ranked by expected damage, not by likelihood.
+
+### R1 — No automatic capture
+
+**Risk:** OpenCode 2.4.4 does not load a V1-style plugin, or the hook surface changes again.
+Without a turn hook, capture becomes model-mediated, which is exactly the gbrain failure the
+user is escaping.
+
+**Mitigation:** hello-world spike in phase 1, before the schema is frozen for capture.
+Parallel path: the adapter may tail `opencode.db` read-only (WAL, `?mode=ro`,
+`busy_timeout`) and reconstruct turns. The core stays host-agnostic; only the adapter is
+allowed to know about a host's storage.
+
+**Detection:** `doctor` shows `last trace` age. If it exceeds the session activity, capture
+is broken.
+
+### R2 — Consolidation drift
+
+**Risk:** core accumulates confident, evidence-linked statements that are wrong or stale. The
+user trusts it because it cites evidence, and the evidence never expires.
+
+**Mitigation:** supersession edges, `as_of` on evidence, retirement of stale entries, core
+budget, contradiction questions, changelog, and automatic consolidation disabled until the
+drift canary passes.
+
+**Detection:** canary engram still retrievable; `doctor` coverage counts; a weekly diff of
+core changes reviewed by the user.
+
+### R3 — Extraction noise poisons retrieval
+
+**Risk:** a free model produces vague, pronoun-laden, or duplicate engrams. BM25 IDF
+degrades, top-K fills with repetition, and the brain looks busy but is useless.
+
+**Mitigation:** schema validation (no pronouns, minimum length, entity resolution), dedupe
+by normalized claim, simhash clustering, precision spot-checks in `brain review`, and a
+hard gate before auto-consolidation.
+
+**Detection:** precision sample; ratio of engrams with evidence; duplicate rate per query.
+
+### R4 — Silent capture loss
+
+**Risk:** the daemon is down, the plugin writes nothing, and the user only notices weeks
+later when a thread is missing.
+
+**Mitigation:** the adapter writes to the spool **before** attempting the socket; replay is
+idempotent; the briefing carries a freshness line; `doctor` reports spool depth.
+
+**Detection:** spool non-empty for more than one session; freshness line in the briefing.
+
+### R5 — Injection budget bloat
+
+**Risk:** core always injected plus a per-turn briefing grows until it consumes the context
+window and the model loses the actual conversation.
+
+**Mitigation:** structural budgets (core ~150 rows, briefing ~3.5k tokens, turn ~2k,
+entity cards 5 × 50), session-start briefing computed once and cached, adaptive top-K from
+the remaining budget.
+
+**Detection:** `retrieval_log.tokens_injected` p95; `doctor` warns above 80% of budget.
+
+### R6 — Entity merge error
+
+**Risk:** two different people are merged, and every subsequent answer inherits the mistake.
+
+**Mitigation:** no automatic identity merges; deterministic gate; candidate queue with
+evidence; reversible unmerge; `distinct_from` tombstones; session-local binding only within
+a session.
+
+**Detection:** merge events in the changelog; a `doctor` check that no entity has more than
+one canonical person identity without an explicit user link.
+
+### R7 — Question fatigue
+
+**Risk:** the system asks too much, the user ignores it, the queue grows, and the feature
+becomes noise.
+
+**Mitigation:** max 3 per session, 1 inline; ranked by consequence; snooze with backoff;
+frequency adaptation per type; questions expire.
+
+**Detection:** answer rate per type; queue age; ignored-question count.
+
+### R8 — Model availability and billing
+
+**Risk:** a paid model becomes unavailable mid-run (observed 2026-12-06) and work is
+silently dropped.
+
+**Mitigation:** per-task fallback chains, free-tier primary, `extraction: pending` never
+lost, `model_call` audit, `doctor` degraded count.
+
+**Detection:** failed `model_call` rows; pending traces older than 24 h.
+
+### R9 — Vault/database divergence
+
+**Risk:** markdown and SQLite disagree, and neither is obviously right.
+
+**Mitigation:** one writer, explicit storage ownership per tier, `reindex` as the arbiter,
+`doctor --deep` compares counts, git for the curated layer.
+
+**Detection:** `doctor --deep` drift report.
+
+### R10 — Backfill damages history
+
+**Risk:** the importer writes to the source database, or mis-orders turns, and the timeline
+lies.
+
+**Mitigation:** open read-only, never checkpoint the host WAL, checksum the file before and
+after, deterministic ids, ordering by `(time_created, seq)`, tool output truncated not
+dropped.
+
+**Detection:** checksum comparison; spot-check 10 random sessions against the UI.
+
+### R11 — Scope creep
+
+**Risk:** nine phases, a fork to port, and no usable product for months.
+
+**Mitigation:** the v1 definition in 07; the cut list in 09; phase exit criteria on real
+data; `retrieval_log` decides what to build next.
+
+### R12 — Privacy leak through export
+
+**Risk:** an unencrypted bundle, or a wrong recipient, exposes the entire personal record.
+
+**Mitigation:** encryption mandatory, streamed (never a plaintext intermediate), checksum
+printed, recipient confirmation, `age` only (no fallback).
+
+## Known limits (documented, not defects to fix in v1)
+
+1. **Screenshots and PDFs.** If a name list or a certificate arrives as an image, there is
+   no OCR in v1. The entity cross-reference cannot see it. Files must be text, or the user
+   must paste the text.
+2. **Aliases are not perfect.** `D. Fashidah` is a candidate, not a certainty. A nickname
+   with no shared token ("Bisi" for "Abisola") will not be proposed at all.
+3. **Names never mentioned cannot be surfaced.** Asking "who should I follow up with?" with
+   no names can only surface salient entities, not everyone the user has ever met.
+4. **No pronoun resolution.** "She got it" produces nothing. This is deliberate.
+5. **Cross-session binding is deliberately conservative.** Two people named Deborah stay
+   separate until the user says otherwise.
+6. **Free-tier rate limits.** The 7,432-message backfill is a multi-day extraction job.
+7. **Entity scale.** 2,000–5,000 entities is comfortable (exact lookup < 1 ms, fuzzy over the
+   full set 10–30 ms, a 30-name cross-reference < 50 ms). 100k is still interactive; traces
+   are what grow.
+8. **No semantic similarity in v1.** FTS5 + entity + recency. Paraphrases that share no
+   tokens will miss until embeddings land in phase 3+.
+
+## Open questions
+
+| # | Question | Owner | Default if unresolved |
+|---|---|---|---|
+| 1 | Is markdown canonical for trace, or only for the curated layer? | user | hybrid: SQLite for trace, vault for core/threads/decisions |
+| 2 | Does the thread model need `depends_on`, or only `parent_id`? | user | keep `depends_on`; the SIWES → CV case needs it |
+| 3 | Automatic consolidation on by default, or manual until the drift test passes? | user | manual first |
+| 4 | Embedding backend at phase 3: `sqlite-vec` via `loadExtension`, `usearch`, or pure-JS cosine? | implementation | benchmark all three on the real corpus |
+| 5 | Should trace be compressed after 12 months? | user | keep raw; revisit at 5 GB |
+| 6 | Per-project scoping: one global brain, or project-scoped views? | user | global brain, project as metadata |
+| 7 | Does `brain review` need a TUI, or is a numbered prompt enough? | implementation | numbered prompt first |
+| 8 | Retention for tool traces (30 days proposed) | user | 30 days |
+| 9 | Do threads need a `salience` the user can set, or is recency enough? | implementation | recency × explicit pin |
+| 10 | Should the OpenCode adapter tail `opencode.db` in addition to hooks? | implementation | only as a fallback, not in parallel |
+
+## Assumptions that would invalidate the design
+
+- OpenCode keeps a plugin surface that can observe turns at all. If not, brain becomes an
+  MCP memory that the model must call, and the automatic-continuity promise weakens to
+  "continuity when the model cooperates".
+- The user stays on one machine. Multi-device sync would require conflict resolution that
+  this design deliberately avoids.
+- The vault remains readable by a human without brain. If it stops being readable, the
+  durability argument collapses.

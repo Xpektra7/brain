@@ -1,0 +1,217 @@
+# 07 — Roadmap
+
+Sequencing rule: **a phase is done when its exit criteria pass on real data, not when the
+code compiles.** Phases may overlap only where they do not touch the same write path.
+
+## Phase 0 — Fork, backfill, durability
+
+Deliverables:
+
+- Fork under `Xpektra7` with `origin`/`upstream` remotes. **Done.**
+- This plan. **Done.**
+- Read-only importer for `~/.local/share/opencode/opencode.db`: `session_v2` +
+  `session_message` + `session_part`, plus legacy `session`/`message`/`part`.
+- Deterministic trace ids; idempotent re-runs.
+- `brain stats` on the imported corpus.
+- Trace truncation rules for tool output (4 KB) and assistant text (32 KB).
+
+Exit criteria:
+
+- All 28 current sessions and the legacy sessions imported.
+- Running the importer twice produces identical counts.
+- Source database unmodified (checksum before/after).
+- This session's SIWES content is present and searchable by FTS.
+
+## Phase 1 — Core store, daemon, CLI
+
+Deliverables:
+
+- `braind` spawned on demand by the CLI, plus a systemd user unit.
+- OpenCode hello-world spike: confirm 2.4.4 loads a V1-style plugin (`chat.message`) and a
+  registered custom tool. This decides the capture path before the adapter is written.
+- Schema v1: `source`, `trace`, `engram`, `core_entry`, `entity`, `entity_alias`,
+  `entity_mention`, `thread`, `decision`, `question`, `job`, `model_call`,
+  `extraction_run`, `consolidation_run`, `retrieval_log`, `artifact`.
+- `brain init`, `start`, `stop`, `status`, `doctor`, `stats`, `add`, `search`, `read`.
+- Vault skeleton + git repo + batched commits.
+- FTS5 over trace and engram.
+- Write-ahead spool.
+
+Exit criteria:
+
+- `brain add` → `brain search` round-trips in under 100 ms.
+- Daemon kill -9 loses no captured turn (spool replay verified).
+- `doctor` reports freshness and counts correctly on the imported corpus.
+- `reindex` reconstructs the curated layer from the vault with zero drift.
+
+**Why the daemon is here and not phase 4:** CLI, backfill and plugin must not write one
+database from three processes for three phases. The lock problem gbrain suffered is not
+worth re-learning.
+
+## Phase 2 — Identity
+
+Deliverables:
+
+- Entity creation at bank time, gazetteer + regex + capitalised-span matching.
+- `entity_alias`, `entity_mention`, `entity_link`.
+- `brain entity list|show|merge|unmerge|alias`.
+- Candidate generation (soft matches) and the `entity_candidate` table.
+- `brain review` (CLI, batch).
+- Session-local binding.
+
+Exit criteria:
+
+- The Deborah scenario works: two traces weeks apart, second mention resolves to the same
+  entity; `D. Fashidah` appears as a candidate, not an auto-merge.
+- No pronoun produces a mention (test corpus of 50 pronoun-heavy turns).
+- A merge followed by an unmerge restores the original state exactly.
+- Entity lookup p95 < 5 ms at 5,000 entities.
+
+## Phase 3 — Knowledge ladder
+
+Deliverables:
+
+- Rule-based engrams at bank time (dates, codes, identity patterns, corrections, negations).
+- LLM extraction with the JSON contract, validation gates, dedupe, contradiction handling.
+- `extraction_run` bookkeeping; retry/backoff; degraded counts.
+- Consolidation with proposals, auto-apply rules, core budget, retirement, changelog.
+- `brain extract`, `brain consolidate`, `brain core sync|diff`.
+
+Exit criteria:
+
+- Extraction precision spot-check ≥ 0.8 on 100 random turns.
+- Zero engrams without evidence.
+- Zero engrams containing unresolved pronouns.
+- A contradiction produces a question, not a silent overwrite.
+- Core stays within budget on a 7k-turn corpus.
+
+## Phase 4 — Retrieval and adapters
+
+Deliverables:
+
+- Session-start briefing (freshness line, threads, decisions, core digest, people,
+  questions).
+- Per-turn context: core block, deterministic entity cross-reference (≤5 cards), engram
+  search, related-entity hints.
+- `retrieval_log`; budget enforcement; cluster de-duplication.
+- MCP server (`memory_search`, `memory_context`, `memory_add`, `memory_entity`,
+  `memory_thread`, `memory_feedback`) + `brain://briefing` resource.
+- OpenCode adapter: hello-world spike first, then `chat.message` capture,
+  `session.idle` completion, `experimental.chat.system.transform` injection, `memory` tool.
+
+Exit criteria:
+
+- **Continuity test passes** (below).
+- Briefing p95 < 2 s and within budget at 7k traces.
+- No query returns > 30% near-duplicate rows.
+- Plugin loads on OpenCode 2.4.4 (or the documented fallback is chosen).
+- Killing the daemon mid-session loses nothing; the spool replays.
+
+## Phase 5 — Export
+
+Deliverables:
+
+- `brain export` with `age`; `brain import`.
+- Manifest with version, counts, checksums.
+- `age` installation check with a clear error.
+
+Exit criteria: export → wipe a scratch brain → import → identical counts and briefings.
+
+## Phase 6 — gbrain archive (optional)
+
+Deliverables: export/import path, `origin: imported` marking, gbrain removal from
+`opencode.json`, `AGENTS.md` instruction block replaced.
+
+Exit criteria: the two known gbrain facts are searchable in brain; gbrain no longer starts.
+
+## Phase 7 — Feedback loop
+
+Deliverables:
+
+- `memory reinforce` / `memory wrong` (and `brain feedback`).
+- Ranking weight adaptation per query type.
+- Confirmed aliases feed the matcher; rejected pairs suppress future candidates.
+- Pinning lowers a thread's dormancy threshold.
+
+Exit criteria: after 100 feedback events, a replay of 50 past queries ranks the
+user-confirmed answer first in ≥ 70% of cases.
+
+## Phase 8 — Patterns and inferred traits
+
+Deliverables:
+
+- Activity patterns (time of day, cadence — e.g. "mostly active at night") and an interest
+  graph from entity co-occurrence (e.g. "applies for grants repeatedly").
+- Inferred traits with `origin: inferred`, minimum support 5, confidence, evidence.
+- "Why do you think that?" view.
+- Weekly cadence, separate from daily consolidation.
+
+Exit criteria: every inferred trait cites ≥ 5 observations; deleting one removes it from
+retrieval immediately; no inferred trait outranks a stated fact.
+
+## Definition of v1
+
+v1 is phases 0–4 plus phase 5. Explicitly out of v1:
+
+- multi-host adapters beyond OpenCode + MCP;
+- automatic entity merging;
+- NER beyond deterministic matching;
+- the React web UI;
+- embeddings;
+- behavioural pattern mining;
+- automatic consolidation on a fresh backfill.
+
+## Acceptance tests
+
+### A1 — Continuity round-trip (the product claim)
+
+Day 1, fresh session, model A: state a planted cluster — an application with a deadline, a
+supervisor, and a decision to base the experience section on the SIWES report. Close.
+
+Day 2, fresh session, **model B**, zero shared context: "Where am I on the things I told you
+about?"
+
+Pass requires: the thread with status and next action, the decision **with rationale**, the
+supervisor as an entity, the deadline — each with an evidence reference, and **zero invented
+facts**. Then a probe turn that contradicts the decision must raise a question, not silently
+absorb it.
+
+### A2 — Identity without guessing
+
+Two traces weeks apart: Deborah Fashida in an AESS grant context; a webinar attendee list
+containing "D. Fashidah". A later message containing the initial form surfaces the entity
+card. No automatic merge. `brain review` offers the pair with evidence. Answering "different"
+suppresses the pair permanently.
+
+### A3 — Silent degradation
+
+Run unattended for N days with one injected fault per run: extractor returns malformed JSON;
+consolidation prompt truncated; daemon killed mid-day; FTS index dropped; spool fills.
+
+Pass requires, **without reading logs**:
+
+- `doctor` reports the freshness gap and spool backlog;
+- a canary engram planted on day 1 still returns for its exact query (via
+  `retrieval_log`);
+- the briefing carries a freshness line;
+- per-stage counts (trace → extracted → engram) stay within expected bounds; a drop to zero
+  is an alert.
+
+### A4 — Backfill idempotency and scale
+
+Import 7,432 messages twice; identical counts. Report wall time, database size, p95 latency
+on a 50-query paraphrase set, and bank-to-retrievable freshness.
+
+### A5 — Completion does not mean deletion
+
+Close the SIWES thread. Ask "draft CV bullets from my internship." The SIWES experience
+engrams must appear, cited, with dates and numbers, even though the thread is `completed`.
+
+## Sequencing notes
+
+- The plugin spike is the **first task of phase 1**, before the capture schema is frozen for
+  the adapter. If V1 hooks do not load, the fallback is a read-only tail of `opencode.db`
+  (adapter-side, allowed to be host-specific) plus an MCP-only retrieval path. That is worse,
+  not impossible, and it is why the spool and the backfill exist.
+- Free-tier rate limits make the backfill extraction a multi-day job. It is queued, resumable,
+  and visible in `doctor`; it does not block phases 1–4.
