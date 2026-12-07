@@ -3,6 +3,7 @@ import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
+  backup,
   brainHome,
   dbPath,
   importOpencode,
@@ -10,12 +11,12 @@ import {
   schemaVersion,
   searchTraces,
   stats,
+  traceIntegrity,
 } from "brain-core";
 
 const args = process.argv.slice(2);
 const command = args[0] ?? "help";
-
-const VALUE_FLAGS = new Set(["limit", "db", "home"]);
+const VALUE_FLAGS = new Set(["limit", "db", "home", "out"]);
 
 function positionals(): string[] {
   const out: string[] = [];
@@ -59,13 +60,25 @@ function defaultSource(): string {
   return join(homedir(), ".local/share/opencode/opencode.db");
 }
 
+function requireDatabase(): void {
+  if (!existsSync(dbPath())) {
+    console.error(`no database at ${dbPath()}; run "brain init" first`);
+    process.exit(1);
+  }
+}
+
+function openRead() {
+  requireDatabase();
+  return openBrain(brainHome(), { readonly: true });
+}
+
 function cmdInit(): void {
   const home = brainHome();
   const db = openBrain(home);
   db.close();
+  const check = openRead();
   console.log(`brain home: ${home}`);
   console.log(`database:   ${dbPath(home)}`);
-  const check = openBrain(home);
   console.log(`schema:     v${schemaVersion(check)}`);
   check.close();
 }
@@ -91,19 +104,16 @@ function cmdImport(): void {
   const db = openBrain();
   const before = countsByKind(db);
   const report = importOpencode(db, { sourcePath: source, limit, dryRun, includeLegacy });
-  const after = countsByKind(db);
+  const after = dryRun ? before : countsByKind(db);
   db.close();
 
   const addedConversations = (after.conversation ?? 0) - (before.conversation ?? 0);
   const addedTools = (after.tool ?? 0) - (before.tool ?? 0);
+  const addedSystem = (after.system ?? 0) - (before.system ?? 0);
 
   if (has("json")) {
     console.log(
-      JSON.stringify(
-        { ...report, addedConversations, addedTools, dryRun },
-        null,
-        2,
-      ),
+      JSON.stringify({ ...report, addedConversations, addedTools, addedSystem, dryRun }, null, 2),
     );
     return;
   }
@@ -111,22 +121,28 @@ function cmdImport(): void {
   console.log(`source      ${source} (read-only)`);
   console.log(`sessions    ${report.sessions}`);
   console.log(`turns       ${report.turns}`);
+  console.log(`textless    ${report.textless}`);
   console.log(`tool calls  ${report.tools}`);
+  console.log(`system      ${report.system}`);
   console.log(`orphans     ${report.orphans}`);
+  console.log(`malformed   ${report.malformed}`);
+  console.log(`conflicts   ${report.conflicts}`);
+  console.log(`unknown     ${report.unknownRoles} non-user/assistant roles`);
   console.log(`skipped     ${report.skipped}`);
   console.log(`text        ${human(report.bytes)}`);
   console.log(`elapsed     ${(report.elapsedMs / 1000).toFixed(2)}s`);
-  console.log(
-    `new         ${addedConversations} conversations, ${addedTools} tool traces${
-      dryRun ? " (dry run, nothing written)" : ""
-    }`,
-  );
+  if (!dryRun) {
+    console.log(
+      `new         ${addedConversations} conversations, ${addedTools} tool traces, ${addedSystem} system traces`,
+    );
+  } else {
+    console.log("new         dry run, nothing written");
+  }
 }
 
 function cmdStats(): void {
-  const home = brainHome();
-  const db = openBrain(home);
-  const size = existsSync(dbPath(home)) ? statSync(dbPath(home)).size : 0;
+  const db = openRead();
+  const size = statSync(dbPath()).size;
   const report = stats(db, size, schemaVersion(db));
   db.close();
 
@@ -143,6 +159,7 @@ function cmdStats(): void {
   console.log(`text        ${human(report.bytes)}`);
   console.log(`range       ${when(report.firstAt)} → ${when(report.lastAt)}`);
   console.log(`pending     ${report.pending} conversations awaiting extraction`);
+  console.log(`truncated   ${report.truncated} traces clipped at the safety limit`);
   console.log("");
   console.log("by kind");
   for (const row of report.byKind) {
@@ -157,7 +174,7 @@ function cmdSearch(): void {
     process.exit(1);
   }
   const limit = flag("limit") ? Number(flag("limit")) : 10;
-  const db = openBrain();
+  const db = openRead();
   const rows = searchTraces(db, query, limit);
   db.close();
 
@@ -174,24 +191,47 @@ function cmdSearch(): void {
 }
 
 function cmdDoctor(): void {
-  const home = brainHome();
-  const db = openBrain(home);
-  const size = existsSync(dbPath(home)) ? statSync(dbPath(home)).size : 0;
+  const db = openRead();
+  const size = statSync(dbPath()).size;
   const report = stats(db, size, schemaVersion(db));
+  const integrity = traceIntegrity(db);
   db.close();
 
   const warnings: string[] = [];
   if (report.traces === 0) warnings.push("no traces banked");
   if (report.pending > 0) warnings.push(`${report.pending} conversations pending extraction`);
+  if (report.truncated > 0) warnings.push(`${report.truncated} traces hit the size cap`);
+  if (integrity.ftsRows !== integrity.traces) {
+    warnings.push(`FTS index has ${integrity.ftsRows} rows for ${integrity.traces} traces`);
+  }
+  if (integrity.orphanSources > 0) {
+    warnings.push(`${integrity.orphanSources} traces reference a missing source`);
+  }
+  if (integrity.quickCheck !== "ok") warnings.push(`sqlite check: ${integrity.quickCheck}`);
   if (report.lastAt && Date.now() - report.lastAt > 7 * 24 * 3600 * 1000) {
     warnings.push(`last trace is ${when(report.lastAt)}`);
   }
 
-  console.log(`brain home  ${home}`);
+  console.log(`brain home  ${brainHome()}`);
   console.log(`database    ${human(report.sizeBytes)} (schema v${report.schemaVersion})`);
   console.log(`traces      ${report.traces} across ${report.sessions} sessions`);
+  console.log(`fts rows    ${integrity.ftsRows}`);
   console.log(`pending     ${report.pending}`);
+  console.log(`truncated   ${report.truncated}`);
+  console.log(`sqlite      ${integrity.quickCheck}`);
   console.log(`warnings    ${warnings.length === 0 ? "none" : warnings.join("; ")}`);
+}
+
+function cmdBackup(): void {
+  const out = flag("out") ?? positionals()[0];
+  if (!out) {
+    console.error("usage: brain backup --out <path>");
+    process.exit(1);
+  }
+  const db = openBrain();
+  backup(db, out);
+  db.close();
+  console.log(`backup written to ${out}`);
 }
 
 function cmdHelp(): void {
@@ -203,6 +243,7 @@ usage:
   brain stats [--json]
   brain search <query> [--limit N] [--json]
   brain doctor
+  brain backup --out <path>
 
 environment:
   BRAIN_HOME   default ~/.brain`);
@@ -227,6 +268,9 @@ switch (command) {
     break;
   case "doctor":
     cmdDoctor();
+    break;
+  case "backup":
+    cmdBackup();
     break;
   default:
     cmdHelp();

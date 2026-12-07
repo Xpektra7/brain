@@ -98,10 +98,14 @@ Return JSON:
 
 - Exact normalized claim → skip.
 - FTS score above threshold against an existing engram with the same `subject_id` and
-  `predicate` → reinforce (`last_confirmed`, `confidence += 0.05`, capped), do not insert.
+  `predicate` → **candidate reinforcement, not automatic**. The pair is compared on the
+  normalized object and the extraction's confidence; if they differ in number, date, place
+  or polarity, they are a contradiction, not a repeat. This matters because BM25 scores
+  "received the AESS grant in 2024" and "received the AESS grant in 2025" as near-identical.
 - Contradiction (same subject+predicate, incompatible object) → keep both, create a
-  `contradiction` question, mark the newer as `status: active` and the older as
-  `status: disputed` pending the answer.
+  `contradiction` question, and mark **both** `status: disputed`. Neither is activated until
+  the user answers. "Newer wins" is wrong for facts learned out of order, and it is exactly
+  the case (a 2024 letter mentioned today) where recency lies.
 
 **Provenance**
 
@@ -116,9 +120,10 @@ stopped working" detectable.
 
 **Rate limits**
 
-The backfill is ~3,700 turn pairs. On free-tier models the binding constraint is requests
-per minute, not money. The queue is therefore designed for multi-day operation: fixed
-concurrency, exponential backoff, resumable by trace id, and a visible backlog count.
+The backfill is 1,457 conversations across 60 sessions. On free-tier models the binding
+constraint is requests per minute, not money. The queue is therefore designed for multi-day
+operation: fixed concurrency, exponential backoff, resumable by trace id, and a visible
+backlog count.
 
 **Upgrade seam**
 
@@ -166,6 +171,22 @@ active threads, and the previous consolidation run's log.
 | Retirement | `last_confirmed` older than 180 days and no active thread | queued |
 | Decision | explicit "I decided / let's go with / we'll do" | queued |
 
+**Write order (durability contract)**
+
+Consolidation can be re-run, but an *acknowledged* core change must survive a crash. The
+order is therefore fixed:
+
+1. Write the markdown file to a temporary file in the same directory.
+2. `fsync` the file, then `rename()` it over the target (atomic on POSIX), then `fsync` the
+   directory.
+3. Only then update `index.db` in a transaction, and only then report success.
+4. `git commit` is batched and may lag. **The commit is not the durability boundary; the
+   written file is.** Batching commits is fine; batching file writes is not.
+
+If step 2 succeeds and step 3 fails, `reindex` repairs the index from the vault. If step 1 or
+2 fails, nothing was acknowledged and the consolidation is recorded as failed. There is no
+window in which the index says something the vault never received.
+
 **Drift controls**
 
 - Every core entry keeps `evidence[]` with `as_of`; evidence older than the entry's
@@ -194,11 +215,14 @@ Budget target ~3,500 tokens, assembled in this order:
    state. One line, always present, so staleness is visible in-context.
 2. **Active threads** — top 3–5 by `last_touched_at × salience`, each ~40 tokens:
    title, status, next action, last touched.
-3. **Recent decisions** — the last 5 active decisions, one line each, with date.
-4. **Core digest** — identity, current roles, constraints, goals. Section summaries, not
+3. **Completed dependencies** — completed threads that an active thread `depends_on`, one
+   line each: "SIWES report — completed; the CV thread depends on it." This is what keeps
+   finished work visible without flooding the briefing with every completed thread.
+4. **Recent decisions** — the last 5 active decisions, one line each, with date.
+5. **Core digest** — identity, current roles, constraints, goals. Section summaries, not
    the whole profile.
-5. **People recently in play** — top 5 entities by mention recency, one line each.
-6. **Open questions** — at most 3, with the one-line context that makes them answerable.
+6. **People recently in play** — top 5 entities by mention recency, one line each.
+7. **Open questions** — at most 3, with the one-line context that makes them answerable.
 
 ### Per turn (`mode: turn`)
 
@@ -210,12 +234,20 @@ Budget target ~2,000 tokens:
 3. **Engram search** — BM25 over `engram_fts`, boosted by:
    - entity overlap with the query (×1.5),
    - thread overlap with the active thread (×1.3),
+   - **dependency overlap (×1.2)**: the active thread set is expanded one hop over
+     `depends_on` and `parent_id`, depth capped at 2, including completed targets. The
+     dependency edge is followed explicitly; without this, SIWES → CV only works when the
+     words happen to match.
    - recency (×1.1 within 30 days),
    - `stability` when the human-memory model is enabled.
    Top 8–12, deduplicated by cluster, one line each.
 4. **Related-entity hint** — for each entity hit, its 1-hop neighbours that also appear in
    the query or the current thread, if any.
 5. **Traces** — never injected. Available only through `memory search --kind trace`.
+
+The active thread is identified three ways, in order: an explicit thread instruction from
+the user, an exact slug/title match in the message, and entity-plus-recency scoring against
+open threads. If none is confident, no thread boost is applied rather than guessing.
 
 ### Ranking and redundancy
 
@@ -263,10 +295,13 @@ Reads OpenCode's database **read-only** and reconstructs turn pairs.
   its WAL.
 - Deterministic trace id = `sha1(source_id + ":" + external_message_id)`, so re-running is
   idempotent.
-- Tool parts are stored as `kind: tool` traces, truncated to 4 KB with a hash and byte
-  length in `meta`, excluded from extraction.
-- Assistant text is truncated at 32 KB per turn with the same rule.
-- Emit a report: sessions, turns, skipped, bytes, estimated tokens, extraction backlog.
+- Tool parts are stored as `kind: tool` traces with full output under a 4 MB safety cap;
+  a clipped row carries `truncated = 1` and its original length, and is counted in `doctor`.
+- Assistant text and user text are stored in full, under the same guard.
+- Compaction summaries are `kind: system` traces, never merged into an assistant reply.
+- Textless user turns are `kind: attachment` traces that keep their reply and tool calls.
+- Emit a report: sessions, turns, textless, tools, system, orphans, malformed, conflicts,
+  skipped, bytes, extraction backlog.
 
 **Why phase 0:** it validates the schema against 524 MB of real, messy data before any UI
 or plugin exists, and it makes the current session durable immediately.
@@ -286,14 +321,22 @@ recreated by the next extraction. `distinct_from` edges survive.
 
 ## 8. Reindex
 
-`brain reindex` rebuilds `index.db` from `vault/`:
+`brain reindex` rebuilds `index.db` from `vault/` and from `trace`, table by table:
+
+| Rebuilt from | Tables |
+|---|---|
+| `vault/` | `core_entry`, `core_link`, `thread`, `thread_link`, `decision`, `artifact`, `entity`, `entity_alias`, `engram` |
+| `trace` (deterministic re-derivation) | `entity_mention`, `engram_evidence` span offsets, `trace_fts` |
+| Never rebuilt | `trace`, `source`, `extraction_run`, `consolidation_run`, `retrieval_log`, `model_call` |
 
 1. Parse frontmatter and bodies.
-2. Rebuild core, threads, decisions, entities, aliases.
-3. Rebuild engrams and evidence links.
-4. Rebuild FTS.
-5. Verify counts and report drift (this is the integrity check that proves the vault is
-   sufficient).
+2. Rebuild core, threads, decisions, artifacts, entities, aliases.
+3. Rebuild engrams and their evidence links; verify every evidence target exists.
+4. Rebuild FTS from `trace`, then the derived mention index.
+5. Verify counts and report drift.
 
-Traces are the one tier that may be stored in SQLite as the primary copy, depending on the
-storage decision recorded in 09-review; `reindex` then re-derives only the derived tables.
+**Trace is never reconstructed from the vault.** The daily markdown export is for reading,
+grep and long-term portability; it is not a lossless restore format, because tool output and
+assistant text are edited for readability. Deleting the trace table and running `reindex`
+would delete the only copy of the thing the design calls durable. `reindex` refuses to
+replace a non-empty `trace` table from the vault.

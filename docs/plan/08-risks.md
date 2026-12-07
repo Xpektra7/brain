@@ -97,28 +97,32 @@ lost, `model_call` audit, `doctor` degraded count.
 
 **Risk:** markdown and SQLite disagree, and neither is obviously right.
 
-**Mitigation:** one writer, explicit storage ownership per tier, `reindex` as the arbiter,
-`doctor --deep` compares counts, git for the curated layer.
+**Mitigation:** one writer; the curated file is written and fsynced **before** the index, so
+the vault is always ahead or equal, never behind; `reindex` is the arbiter; `doctor --deep`
+compares content hashes, not counts; git for the curated layer.
 
-**Detection:** `doctor --deep` drift report.
+**Detection:** `doctor --deep` drift report; a crash between file and index is detected as
+"vault ahead" and repaired, never as data loss.
 
 ### R10 — Backfill damages history
 
 **Risk:** the importer writes to the source database, or mis-orders turns, and the timeline
 lies.
 
-**Mitigation:** open read-only, never checkpoint the host WAL, checksum the file before and
-after, deterministic ids, ordering by `(time_created, seq)`, tool output truncated not
-dropped.
+**Mitigation:** open read-only inside one `BEGIN` snapshot, never checkpoint the host WAL,
+checksum the file before and after, deterministic ids, ordering by `(time_created, seq, id)`,
+full content stored (no silent truncation), malformed rows counted and reported, and
+duplicate tool ids with different payloads reported as conflicts rather than deduplicated.
 
-**Detection:** checksum comparison; spot-check 10 random sessions against the UI.
+**Detection:** checksum comparison; malformed/conflict counters in the import report;
+spot-check 10 random sessions against the UI.
 
 ### R11 — Scope creep
 
 **Risk:** nine phases, a fork to port, and no usable product for months.
 
-**Mitigation:** the v1 definition in 07; the cut list in 09; phase exit criteria on real
-data; `retrieval_log` decides what to build next.
+**Mitigation:** the v1 definition in 07; the cut list in 09 and 10; the recovery contract
+before breadth; phase exit criteria on real data; `retrieval_log` decides what to build next.
 
 ### R12 — Privacy leak through export
 
@@ -126,6 +130,16 @@ data; `retrieval_log` decides what to build next.
 
 **Mitigation:** encryption mandatory, streamed (never a plaintext intermediate), checksum
 printed, recipient confirmation, `age` only (no fallback).
+
+### R13 — Unverified recovery
+
+**Risk:** the durability story is believed but never tested, so the first real crash is also
+the first restore attempt.
+
+**Mitigation:** the destructive drill (A6) on a scratch copy, at every boundary between
+spool, SQLite, vault and git. `doctor` reports the age of the last verified backup.
+
+**Detection:** a backup with no restore record is flagged in `doctor`.
 
 ## Known limits (documented, not defects to fix in v1)
 
@@ -139,12 +153,19 @@ printed, recipient confirmation, `age` only (no fallback).
 4. **No pronoun resolution.** "She got it" produces nothing. This is deliberate.
 5. **Cross-session binding is deliberately conservative.** Two people named Deborah stay
    separate until the user says otherwise.
-6. **Free-tier rate limits.** The 7,432-message backfill is a multi-day extraction job.
+6. **Free-tier rate limits.** The backfill is 1,457 conversations across 60 sessions, a
+   multi-day extraction job on free tiers.
 7. **Entity scale.** 2,000–5,000 entities is comfortable (exact lookup < 1 ms, fuzzy over the
    full set 10–30 ms, a 30-name cross-reference < 50 ms). 100k is still interactive; traces
    are what grow.
 8. **No semantic similarity in v1.** FTS5 + entity + recency. Paraphrases that share no
    tokens will miss until embeddings land in phase 3+.
+9. **The daily markdown export is for reading.** It is not a lossless restore format, and
+   `reindex` will not accept it as one. Trace durability comes from SQLite plus `brain
+   backup`, not from the vault.
+10. **Content is stored under a safety cap, not analysed for size.** Assistant text is
+    capped at 8 MB and tool output at 4 MB per row; on the current corpus nothing is clipped
+    (0 of 11,917 traces), and any clip is counted in `doctor` rather than hidden.
 
 ## Open questions
 

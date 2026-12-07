@@ -22,7 +22,7 @@ Applied on every bank, in order. First match wins.
 | Exact known alias | link | no |
 | Same email / phone / URL as an existing entity | link, add alias | no |
 | Same full name + same organisation/project in the same session | link | no |
-| Same full name across sessions, no other signal | link | no |
+| Same full name across sessions, no other signal | link to the **best-evidenced** candidate, record the others as alternatives | yes, one ambiguity question |
 | Initials + same surname (`D. Fashidah`) | candidate | yes |
 | Edit distance ≤ 1 on a name ≥ 12 characters | candidate | yes |
 | Same first name only (`Deborah`) | **do not link** | no candidate |
@@ -30,10 +30,17 @@ Applied on every bank, in order. First match wins.
 | User says "same person" | merge | resolved |
 | User says "different" | `distinct_from` both ways | never again |
 
+**Same-name people.** Two entities may share a normalized name. When a mention matches more
+than one, it is stored as `resolution: ambiguous` against every candidate and surfaced once
+as "which Deborah is this — the one from AESS, or the one from the department?" The mention
+is not dropped, and neither candidate is merged. A same-name match is never treated as proof
+of identity, no matter how exact the string is.
+
 **Session-local binding:** within one session, if the full name appears and later an initial
 form appears, the initial is bound to the full name for that session only. Across sessions
 this is not allowed. The session is the smallest unit in which "the Deborah we're talking
-about" is unambiguous.
+about" is unambiguous. If a session contains two people with the same name, the initial is
+bound only when the surrounding evidence picks one; otherwise it stays ambiguous.
 
 **No pronoun resolution, ever.** "She got the grant" produces no mention. If the assistant
 replied "Deborah got the grant", extraction may use the assistant text as context to write
@@ -126,9 +133,14 @@ proposed ──user confirms──▶ active ──▶ blocked ⇄ active
 Closing a thread does four things:
 
 1. writes a **digest engram**: what the project was, what was produced, the outcome;
-2. promotes durable facts into core (roles, achievements, dates, numbers);
+2. proposes durable facts for core (roles, achievements, dates, numbers) — it does **not**
+   promote them directly while consolidation is manual, because thread closure is not a
+   consolidation run and would bypass the review gate;
 3. sets `status: completed` with `outcome` and `closed_at`;
 4. writes `thread_link(produced)` edges to artifacts and engrams.
+
+The digest engram is enough for the closed thread to be useful immediately. Core promotion
+waits for the next `brain core sync`, where the digest is one of the inputs.
 
 It does **not** hide the thread from retrieval. Completed threads remain searchable, and
 their engrams remain first-class. `depends_on` edges mean the CV thread still pulls SIWES

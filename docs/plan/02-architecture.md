@@ -47,8 +47,11 @@ compared to re-implementing capture for every host.
 - `braind start` — starts the daemon, writes `~/.brain/braind.pid`, binds the unix socket.
 - `braind status` — health, queue depth, degraded counts, last consolidation.
 - `braind stop` — graceful drain: finish the current job, flush, checkpoint WAL, exit.
-- Singleton enforcement: `flock` on `~/.brain/braind.lock`. If the lock is held but the
-  socket is dead, a stale-socket recovery path removes and rebinds.
+- Singleton enforcement: `flock` on `~/.brain/braind.lock`. A process that does **not** own
+  the lock must never start a second writer. If the lock is held and the socket is dead, the
+  holder is presumed alive-but-stuck: wait, report it, and let a human or the supervisor
+  restart it. Only a process that *acquires* the lock may remove a stale socket and rebind.
+  Deleting the socket while another holder is alive is how two writers end up on one file.
 - Autostart: the OpenCode plugin checks the socket on load; if absent, it spawns
   `braind start` detached and retries for up to 2 seconds. If that fails, it degrades.
 
@@ -56,9 +59,12 @@ compared to re-implementing capture for every host.
 
 If `braind` is unreachable:
 
-1. **Capture is spooled, not dropped.** The adapter appends the turn to
-   `~/.brain/spool/<date>.jsonl` (fsync on write) and returns immediately. The daemon
-   replays the spool on next start, idempotently.
+1. **Capture is spooled first, always.** The adapter appends the turn to
+   `~/.brain/spool/<date>.jsonl` (`O_APPEND`, one JSON object per line, `fsync`) **before**
+   it attempts the socket, and only then sends. A turn is acknowledged to itself as captured
+   when the spool write returns, not when the daemon answers. The daemon replays the spool on
+   next start, idempotently, keyed by the turn's deterministic trace id; replay may repeat,
+   but it cannot duplicate. Partial trailing lines are discarded on replay and reported.
 2. **Retrieval falls back to the last known briefing**, cached at
    `~/.brain/cache/briefing.md`, plus an explicit note in the injected context:
    `brain: offline — briefing may be stale (last synced 2026-12-06T20:14Z)`.
@@ -140,9 +146,11 @@ Every endpoint is idempotent where it matters: `turn` by `(source, external_id)`
   `PluginContext` has only `options, agent, aisdk, catalog, command, integration, plugin,
   reference, skill`. It cannot capture turns. V1 hooks remain the only viable seam.
 - Whether 2.4.4 loads a V1-style plugin in practice must be proven with a hello-world
-  spike before phase 4. If it fails, the fallback is intercepting `aiSDK.language` in the
-  V2 API, which is several times more code and loses turn boundaries. This is a genuine
-  fork in the road and is why the spike comes early.
+  spike before phase 1 ends. If it fails, capture falls back in this order: (1) the V2
+  `aiSDK.language` wrapper, which sees prompts and completions but not turn boundaries, so
+  the adapter reconstructs them; (2) a read-only tail of `opencode.db`, which is stale by a
+  write interval and cannot see a turn before commit. Both are worse than hooks and are
+  reported as degraded; neither is a silent substitute.
 - OpenCode exposes a native **question API**: `QuestionV2Info { question, header,
   options[], multiple?, custom? }`, with list/reply/reject endpoints and
   `EventQuestionAsked`. Questions are *created* by the model calling the built-in
@@ -208,4 +216,4 @@ Search returns identifiers and snippets so the model must opt into the expensive
 | Disk full | capture fails loudly before acknowledging; never partial-write a trace |
 | DB corrupt | `brain reindex` rebuilds from vault; traces are the only unrecoverable loss |
 | Vault dirty (uncommitted) | doctor warns; `brain sync` commits |
-| Socket stale | lock check + rebind, one retry, then degraded |
+| Socket stale | lock holder rebinds; a non-holder waits and reports, then degraded |

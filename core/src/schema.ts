@@ -1,10 +1,12 @@
-export const SCHEMA_VERSION = "1";
+import type { Database } from "bun:sqlite";
 
-export const DDL = `
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-PRAGMA foreign_keys = ON;
+export interface Migration {
+  version: number;
+  name: string;
+  up: (db: Database) => void;
+}
 
+const V1 = `
 CREATE TABLE IF NOT EXISTS schema_meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -70,3 +72,17 @@ CREATE TRIGGER IF NOT EXISTS trace_au AFTER UPDATE ON trace BEGIN
   VALUES (new.rowid, new.user_text, new.assistant_text);
 END;
 `;
+
+const V2 = `
+ALTER TABLE trace ADD COLUMN assistant_chars INTEGER;
+ALTER TABLE trace ADD COLUMN truncated INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE trace ADD COLUMN raw_meta TEXT;
+CREATE INDEX IF NOT EXISTS trace_source ON trace(source_id, external_id);
+`;
+
+export const migrations: Migration[] = [
+  { version: 1, name: "trace and source", up: (db) => db.exec(V1) },
+  { version: 2, name: "lossless trace columns", up: (db) => db.exec(V2) },
+];
+
+export const SCHEMA_VERSION = migrations[migrations.length - 1].version;

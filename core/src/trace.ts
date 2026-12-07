@@ -1,8 +1,8 @@
-import { digest, shortId, truncate } from "./ids.js";
+import { digest, shortId } from "./ids.js";
 import type { BrainDb } from "./db.js";
 
-export const ASSISTANT_MAX = 32_000;
-export const TOOL_MAX = 4_000;
+export const MAX_ASSISTANT = 8 * 1024 * 1024;
+export const MAX_TOOL = 4 * 1024 * 1024;
 
 export interface TraceInput {
   sourceId: string;
@@ -15,57 +15,79 @@ export interface TraceInput {
   seq?: number | null;
   modelProvider?: string | null;
   modelId?: string | null;
-  kind?: "conversation" | "tool" | "system" | "imported";
+  kind?: "conversation" | "tool" | "system" | "attachment" | "imported";
+}
+
+export function clip(text: string, max: number): { text: string; truncated: boolean } {
+  if (text.length <= max) return { text, truncated: false };
+  return {
+    text: `${text.slice(0, max)}\n…[truncated ${text.length - max} of ${text.length} chars]`,
+    truncated: true,
+  };
 }
 
 const UPSERT = `
 INSERT INTO trace (
   id, source_id, seq, external_id, session_id, role, user_text, assistant_text,
-  model_provider, model_id, started_at, completed_at, content_hash, kind, extraction
-) VALUES (?, ?, ?, ?, ?, 'user', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  model_provider, model_id, started_at, completed_at, content_hash, kind, extraction,
+  assistant_chars, truncated
+) VALUES (?, ?, ?, ?, ?, 'user', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
   user_text = excluded.user_text,
-  assistant_text = excluded.assistant_text,
-  model_provider = excluded.model_provider,
-  model_id = excluded.model_id,
-  completed_at = excluded.completed_at,
+  assistant_text = CASE
+    WHEN excluded.assistant_text IS NULL OR excluded.assistant_text = '' THEN trace.assistant_text
+    ELSE excluded.assistant_text
+  END,
+  completed_at = COALESCE(excluded.completed_at, trace.completed_at),
+  model_provider = COALESCE(excluded.model_provider, trace.model_provider),
+  model_id = COALESCE(excluded.model_id, trace.model_id),
+  seq = COALESCE(excluded.seq, trace.seq),
   content_hash = excluded.content_hash,
-  seq = excluded.seq
+  assistant_chars = MAX(COALESCE(excluded.assistant_chars, 0), COALESCE(trace.assistant_chars, 0)),
+  truncated = MAX(excluded.truncated, trace.truncated),
+  extraction = CASE
+    WHEN trace.kind = 'conversation' AND trace.content_hash IS NOT excluded.content_hash THEN 'pending'
+    ELSE trace.extraction
+  END
 `;
 
 export function upsertTrace(db: BrainDb, input: TraceInput): string {
-  const id = shortId("trc", input.sourceId, input.externalId);
+  const externalId = input.externalId?.trim();
+  if (!externalId) throw new Error("trace externalId is required");
+
+  const id = shortId("trc", input.sourceId, externalId);
+  const existing = db
+    .prepare("SELECT source_id, external_id FROM trace WHERE id = ?")
+    .get(id) as { source_id: string; external_id: string } | undefined;
+  if (existing && (existing.source_id !== input.sourceId || existing.external_id !== externalId)) {
+    throw new Error(`trace id collision on ${id}: ${existing.source_id}/${existing.external_id}`);
+  }
+
   const kind = input.kind ?? "conversation";
-  const assistant = input.assistantText ? truncate(input.assistantText, ASSISTANT_MAX) : null;
-  const userText = input.userText;
-  const extraction = kind === "conversation" ? "pending" : "skipped";
+  const rawAssistant = input.assistantText?.trim() ? input.assistantText : null;
+  const clipped = rawAssistant ? clip(rawAssistant, MAX_ASSISTANT) : null;
+  const assistant = clipped?.text ?? null;
 
   db.prepare(UPSERT).run(
     id,
     input.sourceId,
     input.seq ?? null,
-    input.externalId,
+    externalId,
     input.sessionId,
-    userText,
+    input.userText,
     assistant,
     input.modelProvider ?? null,
     input.modelId ?? null,
     input.startedAt,
     input.completedAt ?? null,
-    digest(userText, assistant ?? ""),
+    digest(input.userText, assistant ?? ""),
     kind,
-    extraction,
+    kind === "conversation" ? "pending" : "skipped",
+    rawAssistant?.length ?? null,
+    clipped?.truncated ? 1 : 0,
   );
 
   return id;
-}
-
-export interface TraceRow {
-  id: string;
-  kind: string;
-  started_at: number;
-  user_text: string;
-  assistant_text: string | null;
 }
 
 export interface StatsReport {
@@ -74,6 +96,7 @@ export interface StatsReport {
   sessions: number;
   bytes: number;
   pending: number;
+  truncated: number;
   firstAt: number | null;
   lastAt: number | null;
   byKind: Array<{ kind: string; count: number; bytes: number }>;
@@ -87,6 +110,7 @@ export function stats(db: BrainDb, sizeBytes: number, version: string): StatsRep
       `SELECT COUNT(*) AS traces,
               COUNT(DISTINCT session_id) AS sessions,
               COALESCE(SUM(LENGTH(user_text) + COALESCE(LENGTH(assistant_text), 0)), 0) AS bytes,
+              COALESCE(SUM(truncated), 0) AS truncated,
               MIN(started_at) AS firstAt,
               MAX(started_at) AS lastAt
          FROM trace`,
@@ -95,6 +119,7 @@ export function stats(db: BrainDb, sizeBytes: number, version: string): StatsRep
     traces: number;
     sessions: number;
     bytes: number;
+    truncated: number;
     firstAt: number | null;
     lastAt: number | null;
   };
@@ -119,6 +144,7 @@ export function stats(db: BrainDb, sizeBytes: number, version: string): StatsRep
     sessions: totals.sessions,
     bytes: totals.bytes,
     pending: pending.c,
+    truncated: totals.truncated,
     firstAt: totals.firstAt,
     lastAt: totals.lastAt,
     byKind,
@@ -127,21 +153,69 @@ export function stats(db: BrainDb, sizeBytes: number, version: string): StatsRep
   };
 }
 
+function matchExpression(query: string): string {
+  const terms = query
+    .split(/\s+/)
+    .map((term) => term.trim())
+    .filter(Boolean)
+    .map((term) => `"${term.replace(/"/g, '""')}"`);
+  return terms.length === 0 ? '""' : terms.join(" AND ");
+}
+
+const SNIPPET = "snippet(trace_fts, %d, '[', ']', '…', 12)";
+
 export function searchTraces(
   db: BrainDb,
   query: string,
   limit = 10,
 ): Array<{ id: string; kind: string; started_at: number; snippet: string }> {
-  const match = `"${query.replace(/"/g, '""')}"`;
   return db
     .prepare(
       `SELECT t.id, t.kind, t.started_at,
-              snippet(trace_fts, 0, '[', ']', '…', 12) AS snippet
+              CASE WHEN ${SNIPPET.replace("%d", "0")} LIKE '%[%'
+                   THEN ${SNIPPET.replace("%d", "0")}
+                   ELSE ${SNIPPET.replace("%d", "1")} END AS snippet
          FROM trace_fts
          JOIN trace t ON t.rowid = trace_fts.rowid
         WHERE trace_fts MATCH ?
         ORDER BY rank
         LIMIT ?`,
     )
-    .all(match, limit) as Array<{ id: string; kind: string; started_at: number; snippet: string }>;
+    .all(matchExpression(query), limit) as Array<{
+    id: string;
+    kind: string;
+    started_at: number;
+    snippet: string;
+  }>;
+}
+
+export function traceIntegrity(db: BrainDb): {
+  quickCheck: string;
+  traces: number;
+  ftsRows: number;
+  orphanSources: number;
+  pendingOlderThanDay: number;
+} {
+  const check = db.prepare("PRAGMA quick_check").get() as Record<string, string>;
+  const traces = (db.prepare("SELECT COUNT(*) AS c FROM trace").get() as { c: number }).c;
+  const ftsRows = (db.prepare("SELECT COUNT(*) AS c FROM trace_fts").get() as { c: number }).c;
+  const orphanSources = (
+    db.prepare("SELECT COUNT(*) AS c FROM trace WHERE source_id NOT IN (SELECT id FROM source)").get() as {
+      c: number;
+    }
+  ).c;
+  const pendingOlderThanDay = (
+    db
+      .prepare(
+        "SELECT COUNT(*) AS c FROM trace WHERE extraction = 'pending' AND started_at < ?",
+      )
+      .get(Date.now() - 24 * 3600 * 1000) as { c: number }
+  ).c;
+  return {
+    quickCheck: Object.values(check)[0] ?? "unknown",
+    traces,
+    ftsRows,
+    orphanSources,
+    pendingOlderThanDay,
+  };
 }

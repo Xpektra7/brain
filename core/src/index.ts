@@ -1,14 +1,24 @@
-export { DDL, SCHEMA_VERSION } from "./schema.js";
-export { openBrain, brainHome, dbPath, schemaVersion, type BrainDb } from "./db.js";
+export { SCHEMA_VERSION, migrations, type Migration } from "./schema.js";
+export {
+  openBrain,
+  brainHome,
+  dbPath,
+  schemaVersion,
+  migrate,
+  backup,
+  type BrainDb,
+  type OpenOptions,
+} from "./db.js";
 export { digest, shortId, truncate } from "./ids.js";
 export {
   upsertTrace,
   stats,
   searchTraces,
-  ASSISTANT_MAX,
-  TOOL_MAX,
+  traceIntegrity,
+  clip,
+  MAX_ASSISTANT,
+  MAX_TOOL,
   type TraceInput,
-  type TraceRow,
   type StatsReport,
 } from "./trace.js";
 export {

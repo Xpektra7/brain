@@ -12,8 +12,10 @@ schema is organised around those, not around search.
 4. **Deletion is soft.** `status` changes; physical delete only through `brain forget --hard`.
 5. **Ids are immutable.** Merges create redirects (`entity.merged_into`), never rewrites.
 6. **Merges are reversible.** Unmerge restores the prior alias and mention split.
-7. **The vault is sufficient.** Dropping `index.db` and running `reindex` must reproduce
-   every table except derived caches.
+7. **Reconstruction is table by table.** Dropping `index.db` and running `reindex`
+   reproduces the curated tables from the vault and the derived tables from `trace`.
+   It never reconstructs `trace` from the vault; trace is SQLite-canonical and the daily
+   markdown export is readable, not a lossless restore input.
 
 ## Identifiers
 
@@ -52,20 +54,27 @@ CREATE TABLE trace (
   id             TEXT PRIMARY KEY,
   source_id      TEXT NOT NULL REFERENCES source(id),
   seq            INTEGER,        -- ordinal within source
-  external_id    TEXT,           -- host message id
+  external_id    TEXT NOT NULL,  -- host message id; required, namespaced by kind
   session_id     TEXT,           -- denormalised, NOT a foreign key
   role           TEXT NOT NULL,  -- user
   user_text      TEXT NOT NULL,
-  assistant_text TEXT,           -- filled at idle
+  assistant_text TEXT,           -- filled at idle, stored in full
   model_provider TEXT,
   model_id       TEXT,
   started_at     INTEGER NOT NULL,
   completed_at   INTEGER,
   content_hash   TEXT,           -- for dedupe and diffing, not uniqueness
-  kind           TEXT NOT NULL DEFAULT 'conversation', -- conversation | tool | imported
-  extraction     TEXT NOT NULL DEFAULT 'pending'       -- pending | done | skipped | failed
+  kind           TEXT NOT NULL DEFAULT 'conversation', -- conversation | tool | system | attachment | imported
+  extraction     TEXT NOT NULL DEFAULT 'pending',      -- pending | done | skipped | failed
+  assistant_chars INTEGER,       -- original length before the safety cap
+  truncated      INTEGER NOT NULL DEFAULT 0
 );
 ```
+
+`external_id` is required and namespaced by record kind (`msg_…`, `tool:<session>:<call>`,
+`compaction:<msg>`), so a conversation, a tool call and a compaction can never collide
+within one source. The code refuses an empty id rather than collapsing every id-less row
+onto one primary key.
 
 A trace is one **user turn**, not one message. The assistant reply is attached, because
 extraction needs the question and the answer together to resolve "it", "that", "the host
@@ -95,7 +104,6 @@ CREATE TABLE engram (
   polarity          TEXT NOT NULL DEFAULT 'positive', -- positive | negative
   status            TEXT NOT NULL,  -- active | proposed | disputed | superseded | retracted
   superseded_by     TEXT REFERENCES engram(id),
-  tier              TEXT NOT NULL,  -- engram | core
   thread_id         TEXT REFERENCES thread(id),
   extraction_run_id TEXT,
   salience          REAL,
@@ -111,8 +119,12 @@ Rules:
 - `claim` must stand alone. Writing "she got the grant" is forbidden; writing "Deborah
   Fashida received the AESS grant in 2024" is required.
 - `origin: rule` marks deterministic extractions (a date, a URL) that did not need a model.
-- Promotion to core is recorded twice: `tier = 'core'` on the source engram, and a
-  `core_entry` that cites it; nothing moves physically, so the evidence chain never breaks.
+- Promotion to core creates a `core_entry` and the `core_link` rows that cite its evidence.
+  Membership is *derived*: an engram is core when an active `core_entry` links to it. There
+  is no promotion flag to fall out of sync, and retiring an entry returns its engrams to the
+  retrieval pool automatically.
+- One core entry may cite several engrams (a consolidated statement) or one. That is why a
+  flag on `engram` was the wrong model: the relationship is many-to-many.
 
 ```sql
 CREATE TABLE engram_evidence (
@@ -175,8 +187,18 @@ CREATE TABLE entity (
   mention_count   INTEGER NOT NULL DEFAULT 0,
   salience        REAL
 );
-CREATE UNIQUE INDEX entity_norm ON entity(normalized) WHERE status = 'active';
+CREATE INDEX entity_norm ON entity(normalized) WHERE status = 'active';
+CREATE INDEX entity_norm_kind ON entity(normalized, type) WHERE status = 'active';
 ```
+
+Names are deliberately **not** unique. Two people called Deborah Fashidah coexist as two
+entities with the same `normalized` value. When a mention matches more than one active
+entity, it becomes an ambiguity: the mention is recorded against all candidates with
+`resolution = 'ambiguous'` and one question is queued. Uniqueness would silently merge them
+before the user ever had a chance to say otherwise.
+
+The candidate queue therefore covers two cases, not one: *is this the same person?* and
+*which of these people is this?*
 
 ```sql
 CREATE TABLE entity_alias (
@@ -295,7 +317,7 @@ CREATE TABLE artifact (
 ```sql
 CREATE TABLE decision (
   id          TEXT PRIMARY KEY,
-  engram_id   TEXT UNIQUE REFERENCES engram(id),  -- one fact, two views
+  engram_id   TEXT NOT NULL UNIQUE REFERENCES engram(id),  -- one fact, two views
   thread_id   TEXT REFERENCES thread(id),
   statement   TEXT NOT NULL,      -- "Tracker schema stays flat until 20 applications"
   rationale   TEXT,
@@ -451,18 +473,30 @@ column on `engram`, never a schema change that breaks `reindex`.
 ## Migration from the current brain schema
 
 The existing `memories` table has `tier ∈ {hippocampus, neocortex}` and no entity, thread,
-or provenance model. There is no data on this machine (`~/.brain` does not exist), so the
-migration is a shim, not a project:
+or provenance model. The inherited upstream schema is not carried forward: `plugin/src/storage`
+is replaced, not extended.
 
-- `memories` rows import as `engram` with `origin: imported`, `tier: engram`, and a
-  synthetic trace so invariant 2 holds.
-- `neocortex` → `engram` (promotion to core is re-derived).
-- `hippocampus` → `engram` with `kind: note` and a short `valid_to`.
-- links import as `entity_link(kind=related)` only if both endpoints resolve to entities;
-  otherwise they are dropped and logged.
+- `memories` rows import as `engram` with `origin: imported` and a synthetic trace so
+  invariant 2 holds.
+- `neocortex` rows also import as engrams; core membership is re-derived by consolidation,
+  never by trusting the old tier name.
+- `hippocampus` rows import as engrams with `kind: note`.
+
+The live database already holds the phase-0 trace corpus, so this is a migration on real
+data, not a hypothetical one. Before any structural migration, `brain backup --out` takes a
+`VACUUM INTO` snapshot, and the migration test runs against a copy first.
 
 ## Schema versioning
 
-`schema_meta(key, value)` with `version`, `vault_format`, `embedding_model`. Migrations are
-forward-only, numbered, and always leave the vault readable by the previous version for at
-least one release.
+`PRAGMA user_version` is the authoritative applied version; `schema_meta(key, value)` records
+`vault_format` and `embedding_model` for humans. Migrations are:
+
+- **Numbered and transactional.** Each migration runs inside `BEGIN IMMEDIATE`; a failure
+  rolls back the schema and the version together.
+- **Forward-only.** Opening a database whose version is newer than the build is refused, not
+  silently downgraded.
+- **Idempotent on the existing schema.** The phase-0 database (v1) upgrades to v2 in place:
+  10,117 traces and their FTS rows survived the test, and the new columns were added without
+  a rebuild.
+- **Backed up first.** `brain backup` is part of the upgrade instruction, and a restore is
+  tested, not assumed.

@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import type { BrainDb } from "../db.js";
 import { shortId } from "../ids.js";
-import { TOOL_MAX, upsertTrace } from "../trace.js";
+import { MAX_TOOL, clip, upsertTrace } from "../trace.js";
 
 export interface ImportOptions {
   sourcePath: string;
@@ -14,8 +14,13 @@ export interface ImportReport {
   sessions: number;
   turns: number;
   tools: number;
+  system: number;
+  textless: number;
   skipped: number;
   orphans: number;
+  malformed: number;
+  conflicts: number;
+  unknownRoles: number;
   bytes: number;
   elapsedMs: number;
   byHost: Record<string, number>;
@@ -26,6 +31,18 @@ interface SourceRow {
   title?: string | null;
   time_created?: number | null;
   directory?: string | null;
+}
+
+interface LegacyMessage {
+  id: string;
+  time_created: number;
+  data: string;
+}
+
+interface LegacyPart {
+  id: string;
+  message_id: string;
+  data: string;
 }
 
 interface ToolPart {
@@ -41,17 +58,19 @@ interface TurnRecord {
   startedAt: number;
   seq: number | null;
   assistant: string[];
-  assistantSeen: Set<string>;
   tools: ToolPart[];
   lastAt: number | null;
   provider: string | null;
   model: string | null;
 }
 
+let malformedCount = 0;
+
 function parseJson(raw: string): any {
   try {
     return JSON.parse(raw);
   } catch {
+    malformedCount += 1;
     return {};
   }
 }
@@ -83,6 +102,7 @@ function toolText(part: any): string {
     if (text) return text;
   }
   if (typeof content === "string") return content;
+  if (typeof state.title === "string") return state.title;
   return "";
 }
 
@@ -127,7 +147,6 @@ function newTurn(
     startedAt,
     seq,
     assistant: [],
-    assistantSeen: new Set(),
     tools: [],
     lastAt: null,
     provider: model.provider,
@@ -135,76 +154,111 @@ function newTurn(
   };
 }
 
-function addAssistant(turn: TurnRecord, text: string): void {
-  const clean = text.trim();
-  if (!clean || turn.assistantSeen.has(clean)) return;
-  turn.assistantSeen.add(clean);
-  turn.assistant.push(clean);
-}
-
-function addTool(turn: TurnRecord, part: any, at: number, fallbackId: string): void {
-  const id = String(part?.id ?? fallbackId);
-  if (turn.tools.some((t) => t.id === id)) return;
-  turn.tools.push({ id, name: part?.name ?? "unknown", at, text: toolText(part) });
-}
-
-function collectContent(content: unknown, turn: TurnRecord, at: number, messageId: string): void {
-  if (!Array.isArray(content)) return;
-  content.forEach((part: any, index: number) => {
-    if (part?.type === "text") addAssistant(turn, textOfPart(part));
-    else if (part?.type === "tool") addTool(turn, part, at, `${messageId}:${index}`);
-  });
+function addTool(
+  turn: TurnRecord,
+  id: string,
+  name: string,
+  text: string,
+  at: number,
+): "added" | "conflict" {
+  const existing = turn.tools.find((tool) => tool.id === id);
+  if (!existing) {
+    turn.tools.push({ id, name, text, at });
+    return "added";
+  }
+  if (existing.name !== name || existing.text !== text) return "conflict";
+  return "added";
 }
 
 export function importOpencode(db: BrainDb, opts: ImportOptions): ImportReport {
   const started = Date.now();
+  malformedCount = 0;
+
   const src = new Database(opts.sourcePath, { readonly: true });
   src.exec("PRAGMA busy_timeout = 5000");
+  src.exec("BEGIN");
 
   const report: ImportReport = {
     sessions: 0,
     turns: 0,
     tools: 0,
+    system: 0,
+    textless: 0,
     skipped: 0,
     orphans: 0,
+    malformed: 0,
+    conflicts: 0,
+    unknownRoles: 0,
     bytes: 0,
     elapsedMs: 0,
     byHost: {},
   };
 
+  const count = (kind: string) => {
+    report.byHost[kind] = (report.byHost[kind] ?? 0) + 1;
+  };
+
+  const writeSystem = (
+    sourceId: string,
+    sessionId: string,
+    externalId: string,
+    text: string,
+    at: number,
+  ): void => {
+    report.system += 1;
+    count("system");
+    if (opts.dryRun) return;
+    upsertTrace(db, {
+      sourceId,
+      sessionId,
+      externalId,
+      userText: text,
+      startedAt: at,
+      kind: "system",
+    });
+  };
+
   const writeTurn = (sourceId: string, sessionId: string, turn: TurnRecord): void => {
-    if (!turn.userText.trim()) {
+    const userText = turn.userText.trim();
+    const assistant = turn.assistant.join("\n\n").trim();
+    if (!userText && !assistant && turn.tools.length === 0) {
       report.skipped += 1;
       return;
     }
-    const assistant = turn.assistant.join("\n\n").trim();
-    report.bytes += turn.userText.length + assistant.length;
+
+    const kind = userText ? "conversation" : "attachment";
+    if (!userText) report.textless += 1;
+
+    report.bytes += userText.length + assistant.length;
     report.turns += 1;
-    report.byHost.conversation = (report.byHost.conversation ?? 0) + 1;
+    count(kind);
+
     if (!opts.dryRun) {
       upsertTrace(db, {
         sourceId,
         sessionId,
         externalId: turn.externalId,
-        userText: turn.userText,
+        userText: userText || "[no user text]",
         assistantText: assistant || null,
         startedAt: turn.startedAt,
         completedAt: turn.lastAt,
         seq: turn.seq,
         modelProvider: turn.provider,
         modelId: turn.model,
-        kind: "conversation",
+        kind,
       });
     }
+
     for (const tool of turn.tools) {
+      const clipped = clip(tool.text, MAX_TOOL);
       report.tools += 1;
-      report.byHost.tool = (report.byHost.tool ?? 0) + 1;
+      count("tool");
       if (opts.dryRun) continue;
       upsertTrace(db, {
         sourceId,
         sessionId,
         externalId: `tool:${sessionId}:${tool.id}`,
-        userText: `[tool:${tool.name}] ${tool.text.slice(0, TOOL_MAX)}`,
+        userText: `[tool:${tool.name}] ${clipped.text}`,
         startedAt: tool.at,
         kind: "tool",
       });
@@ -218,7 +272,7 @@ export function importOpencode(db: BrainDb, opts: ImportOptions): ImportReport {
 
   if (hasV2) {
     const sessions = src
-      .prepare("SELECT * FROM session_v2 ORDER BY time_created ASC")
+      .prepare("SELECT * FROM session_v2 ORDER BY time_created ASC, id ASC")
       .all() as SourceRow[];
     const limited = opts.limit ? sessions.slice(0, opts.limit) : sessions;
     report.sessions += limited.length;
@@ -227,7 +281,7 @@ export function importOpencode(db: BrainDb, opts: ImportOptions): ImportReport {
       `SELECT id, type, seq, time_created, data
          FROM session_message
         WHERE session_id = ?
-        ORDER BY time_created ASC, seq ASC`,
+        ORDER BY time_created ASC, seq ASC, id ASC`,
     );
     const partsStmt = src.prepare(
       `SELECT message_id, type, ordinal, data
@@ -268,11 +322,12 @@ export function importOpencode(db: BrainDb, opts: ImportOptions): ImportReport {
       };
 
       for (const msg of messages) {
+        const data = parseJson(msg.data);
+
         if (msg.type === "user") {
           flush();
-          const data = parseJson(msg.data);
           current = newTurn(msg.id, msg.time_created, msg.seq, summarizeModel(data));
-          current.userText = typeof data.text === "string" ? data.text : "";
+          current.userText = typeof data.text === "string" ? data.text : textOfPart(data);
           continue;
         }
 
@@ -282,29 +337,67 @@ export function importOpencode(db: BrainDb, opts: ImportOptions): ImportReport {
             continue;
           }
           current.lastAt = msg.time_created;
-          const data = parseJson(msg.data);
           if (!current.model) {
             const model = summarizeModel(data);
             current.provider = model.provider;
             current.model = model.model;
           }
-          collectContent(data.content, current, msg.time_created, msg.id);
-          for (const part of partsByMessage.get(msg.id) ?? []) {
+
+          const messageParts = partsByMessage.get(msg.id) ?? [];
+          const partTexts = messageParts
+            .filter((part) => part.type === "text")
+            .map((part) => textOfPart(parseJson(part.data)))
+            .filter(Boolean);
+          const contentTexts = Array.isArray(data.content)
+            ? data.content
+                .filter((part: any) => part?.type === "text")
+                .map((part: any) => textOfPart(part))
+                .filter(Boolean)
+            : [];
+          current.assistant.push(...(partTexts.length > 0 ? partTexts : contentTexts));
+
+          if (Array.isArray(data.content)) {
+            data.content.forEach((part: any, index: number) => {
+              if (part?.type !== "tool") return;
+              const id = String(part.id ?? `${msg.id}:content:${index}`);
+              const result = addTool(
+                current as TurnRecord,
+                id,
+                String(part.name ?? "unknown"),
+                toolText(part),
+                msg.time_created,
+              );
+              if (result === "conflict") report.conflicts += 1;
+            });
+          }
+
+          for (const part of messageParts) {
+            if (part.type !== "tool") continue;
             const body = parseJson(part.data);
-            if (part.type === "text") addAssistant(current, textOfPart(body));
-            else if (part.type === "tool") {
-              addTool(current, body, msg.time_created, `${msg.id}:${part.ordinal ?? 0}`);
-            }
+            const id = String(body.id ?? `${msg.id}:part:${part.ordinal ?? 0}`);
+            const result = addTool(
+              current as TurnRecord,
+              id,
+              String(body.name ?? "unknown"),
+              toolText(body),
+              msg.time_created,
+            );
+            if (result === "conflict") report.conflicts += 1;
           }
           continue;
         }
 
-        if (msg.type === "compaction" && current) {
-          const data = parseJson(msg.data);
-          const summary = data.summary ?? data.text ?? data.content;
-          if (typeof summary === "string" && summary.trim()) {
-            addAssistant(current, `[compaction]\n${summary.trim()}`);
+        if (msg.type === "compaction") {
+          const summary = typeof data.summary === "string" ? data.summary : "";
+          if (!summary.trim()) {
+            report.skipped += 1;
+            continue;
           }
+          const body = `[compaction] ${summary.trim()}`;
+          report.bytes += body.length;
+          if (current) current.lastAt = msg.time_created;
+          writeSystem(sourceId, session.id, `compaction:${msg.id}`, body, msg.time_created);
+          continue;
         }
       }
 
@@ -317,34 +410,29 @@ export function importOpencode(db: BrainDb, opts: ImportOptions): ImportReport {
       .prepare(
         `SELECT * FROM session
           WHERE id NOT IN (SELECT id FROM session_v2)
-          ORDER BY time_created ASC`,
+          ORDER BY time_created ASC, id ASC`,
       )
       .all() as SourceRow[];
     const limited = opts.limit ? legacySessions.slice(0, opts.limit) : legacySessions;
     report.sessions += limited.length;
 
     const messageStmt = src.prepare(
-      "SELECT id, time_created, data FROM message WHERE session_id = ? ORDER BY time_created ASC",
+      "SELECT id, time_created, data FROM message WHERE session_id = ? ORDER BY time_created ASC, id ASC",
     );
     const partStmt = src.prepare(
-      "SELECT message_id, data FROM part WHERE session_id = ? ORDER BY time_created ASC",
+      "SELECT id, message_id, data FROM part WHERE session_id = ? ORDER BY time_created ASC, id ASC",
     );
 
     for (const session of limited) {
       const sourceId = shortId("src", "opencode-legacy", session.id);
       if (!opts.dryRun) ensureSource(db, session, "opencode-legacy", "opencode-legacy");
 
-      const messages = messageStmt.all(session.id) as Array<{
-        id: string;
-        time_created: number;
-        data: string;
-      }>;
-      const parts = partStmt.all(session.id) as Array<{ message_id: string; data: string }>;
-      const partsByMessage = new Map<string, any[]>();
+      const messages = messageStmt.all(session.id) as LegacyMessage[];
+      const parts = partStmt.all(session.id) as LegacyPart[];
+      const partsByMessage = new Map<string, LegacyPart[]>();
       for (const part of parts) {
-        const body = parseJson(part.data);
         const list = partsByMessage.get(part.message_id) ?? [];
-        list.push(body);
+        list.push(part);
         partsByMessage.set(part.message_id, list);
       }
 
@@ -362,14 +450,18 @@ export function importOpencode(db: BrainDb, opts: ImportOptions): ImportReport {
 
         if (role === "user") {
           flush();
-          const model = summarizeModel(data);
-          current = newTurn(msg.id, msg.time_created, null, model);
-          const text = messageParts
-            .filter((part) => part?.type === "text")
-            .map((part) => textOfPart(part))
+          current = newTurn(msg.id, msg.time_created, null, summarizeModel(data));
+          current.userText = messageParts
+            .map((part) => parseJson(part.data))
+            .filter((body) => body?.type === "text")
+            .map((body) => textOfPart(body))
             .filter(Boolean)
             .join("\n");
-          current.userText = text;
+          continue;
+        }
+
+        if (role !== "assistant") {
+          report.unknownRoles += 1;
           continue;
         }
 
@@ -380,8 +472,21 @@ export function importOpencode(db: BrainDb, opts: ImportOptions): ImportReport {
 
         current.lastAt = msg.time_created;
         for (const part of messageParts) {
-          if (part?.type === "text") addAssistant(current, textOfPart(part));
-          else if (part?.type === "tool") addTool(current, part, msg.time_created, `${msg.id}:${part.id}`);
+          const body = parseJson(part.data);
+          if (body?.type === "text") {
+            const text = textOfPart(body);
+            if (text) current.assistant.push(text);
+          } else if (body?.type === "tool") {
+            const id = String(body.callID ?? part.id);
+            const result = addTool(
+              current,
+              id,
+              String(body.tool ?? body.name ?? "unknown"),
+              toolText(body),
+              msg.time_created,
+            );
+            if (result === "conflict") report.conflicts += 1;
+          }
         }
       }
 
@@ -389,7 +494,10 @@ export function importOpencode(db: BrainDb, opts: ImportOptions): ImportReport {
     }
   }
 
+  src.exec("COMMIT");
   src.close();
+
+  report.malformed = malformedCount;
   report.elapsedMs = Date.now() - started;
   return report;
 }

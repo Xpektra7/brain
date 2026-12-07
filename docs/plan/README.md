@@ -29,15 +29,17 @@ small, auditable, single-user brain that any agent can talk to.
 | [06-operations.md](06-operations.md) | Vault, git, encryption, CLI, config, migration, doctor |
 | [07-roadmap.md](07-roadmap.md) | Phases 0–8, exit criteria, acceptance tests |
 | [08-risks.md](08-risks.md) | Risk register, open questions, known limits |
-| [09-review.md](09-review.md) | Independent review, dispositions, what changed |
+| [09-review.md](09-review.md) | First independent review, dispositions, what changed |
+| [10-review-2.md](10-review-2.md) | Second and third reviews, verified defects, repairs |
 
 ## Principles
 
 1. **Copy, never point.** brain owns its content. No foreign keys into a host's session
    database. Deleting an OpenCode session must be a non-event.
-2. **Hooks are an optimisation, never a correctness requirement.** Anything that only works
-   with a per-turn hook is a feature of the host, not of brain. The MCP surface must be
-   sufficient on its own.
+2. **Reading and writing have different guarantees.** Retrieval works through MCP alone.
+   *Automatic* capture requires a host adapter; without one, banked turns become
+   model-mediated, which is the failure this project exists to remove. Hooks are optional
+   for reading and required for automatic writing, and `doctor` reports the difference.
 3. **Ask, do not guess.** Identity, contradictions and missing facts are resolved by
    asking, once, with evidence. Never by inference from a pronoun.
 4. **Stated beats inferred.** An inferred trait never outranks something the user said.
@@ -75,6 +77,11 @@ small, auditable, single-user brain that any agent can talk to.
 | 18 | Embeddings deferred to phase 3 | FTS5 + entity + recency covers phase 1–2; vectors are an upgrade, not a foundation |
 | 19 | React web UI left unbuilt in v1 | CLI and plugin first; the UI earns its place later |
 | 20 | Fork under `Xpektra7`; `origin` = fork, `upstream` = elxecutor | Keeps upstream sync possible without giving up a stable remote |
+| 21 | `core_entry` plus `core_link` is the only authority for core membership; there is no `engram.tier` | Two representations of "promoted" can disagree after retirement or partial writes; one authority cannot |
+| 22 | Identical names may coexist and are never merged by uniqueness | Two people named Deborah are a real case; uniqueness would silently conflate them, contradicting "ask, don't guess" |
+| 23 | Capture is spool-first: the adapter persists locally before contacting the daemon, and only a persisted write is acknowledged | A socket that is down must degrade capture to "delayed", never to "lost" |
+| 24 | The curated layer is vault-first: atomic file replace and fsync, then the index, then a batched git commit | A commit schedule is not a durability boundary; the file is |
+| 25 | Reconstruction is defined table by table; `trace` is never rebuilt from the vault | The two tiers have different canonical sources and a blanket "rebuild everything" would delete traces |
 
 ## Model policy
 
@@ -125,7 +132,7 @@ is switched on.
 | **thread** | A live intent: goal, status, outcome, related decisions |
 | **decision** | A choice the user made, with rationale and the trace that produced it |
 | **question** | A pending ambiguity brain wants resolved |
-| **vault** | `~/.brain/vault/` — markdown files that are the canonical record |
-| **index** | `~/.brain/index.db` — SQLite, derivable from the vault at any time |
+| **vault** | `~/.brain/vault/` — markdown files that are the canonical record **for the curated layer** |
+| **index** | `~/.brain/index.db` — SQLite: canonical for trace, an index for the curated layer |
 | **bank** | The act of writing a trace and its entity mentions |
 | **promote** | Moving knowledge up a tier (trace → engram → core) |

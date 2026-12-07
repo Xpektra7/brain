@@ -1,5 +1,9 @@
 # 09 — Design review record (2026-12-06)
 
+> A second and third review, after phase 0, are recorded in
+> [10-review-2.md](10-review-2.md). They found three data-corruption defects in the importer
+> and four plan contradictions that this review could not see.
+
 An independent architecture review was commissioned before implementation. The reviewer
 received the full design and was asked to attack it. This file records the findings, the
 disposition of each, and what changed as a result. Nothing is silently dropped: rejected

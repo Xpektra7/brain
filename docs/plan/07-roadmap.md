@@ -13,14 +13,20 @@ Deliverables:
   `session_message` + `session_part`, plus legacy `session`/`message`/`part`.
 - Deterministic trace ids; idempotent re-runs.
 - `brain stats` on the imported corpus.
-- Trace truncation rules for tool output (4 KB) and assistant text (32 KB).
+- Lossless capture: full user text, full assistant text, full tool output (safety cap only,
+  flagged). Compaction stored as `kind: system`, never as an assistant reply. Textless turns
+  stored as `kind: attachment` with their reply preserved.
 
 Exit criteria:
 
-- All 28 current sessions and the legacy sessions imported.
-- Running the importer twice produces identical counts.
-- Source database unmodified (checksum before/after).
-- This session's SIWES content is present and searchable by FTS.
+- All current sessions and the legacy sessions imported. **Done:** 60 sessions, 1,457
+  conversations, 10,368 tool traces, 73 compactions, 19 textless turns, 11,917 traces,
+  22.8 MB of text, 0 truncated.
+- Running the importer twice produces identical counts. **Done.**
+- Source database unmodified (checksum before/after). **Done.**
+- This session's SIWES content is present and searchable by FTS. **Done.**
+- Compaction summaries are absent from `assistant_text` and present as `kind: system`.
+  **Verified.**
 
 ## Phase 1 — Core store, daemon, CLI
 
@@ -29,13 +35,15 @@ Deliverables:
 - `braind` spawned on demand by the CLI, plus a systemd user unit.
 - OpenCode hello-world spike: confirm 2.4.4 loads a V1-style plugin (`chat.message`) and a
   registered custom tool. This decides the capture path before the adapter is written.
-- Schema v1: `source`, `trace`, `engram`, `core_entry`, `entity`, `entity_alias`,
-  `entity_mention`, `thread`, `decision`, `question`, `job`, `model_call`,
-  `extraction_run`, `consolidation_run`, `retrieval_log`, `artifact`.
+- Full schema, applied as numbered transactional migrations (v2 is already live; phase 1
+  adds the remaining tables). Opening a newer schema is refused.
 - `brain init`, `start`, `stop`, `status`, `doctor`, `stats`, `add`, `search`, `read`.
-- Vault skeleton + git repo + batched commits.
+- Vault skeleton + git repo + batched commits, with the durability contract from 06
+  implemented (atomic replace, fsync, index second).
 - FTS5 over trace and engram.
-- Write-ahead spool.
+- Write-ahead spool with a documented replay protocol.
+- One vertical slice before breadth: manual `thread` + `decision`, briefing, dependency
+  retrieval, and a real captured turn from the plugin.
 
 Exit criteria:
 
@@ -199,19 +207,39 @@ Pass requires, **without reading logs**:
 
 ### A4 — Backfill idempotency and scale
 
-Import 7,432 messages twice; identical counts. Report wall time, database size, p95 latency
-on a 50-query paraphrase set, and bank-to-retrievable freshness.
+Import the full host corpus twice; identical counts. Current corpus: 1,457 conversations
+and 10,368 tool traces across 60 sessions. Report wall time, database size, p95 latency on a
+50-query paraphrase set, and bank-to-retrievable freshness.
 
 ### A5 — Completion does not mean deletion
 
 Close the SIWES thread. Ask "draft CV bullets from my internship." The SIWES experience
-engrams must appear, cited, with dates and numbers, even though the thread is `completed`.
+engrams must appear, cited, with dates and numbers, even though the thread is `completed`,
+and they must be reachable **because the CV thread depends on it**, not only because the
+words match. Two variants are required: the explicit request ("use my SIWES report") and the
+implicit one ("draft CV bullets"), which must still traverse the dependency edge.
+
+### A6 — Destructive recovery drill
+
+On a scratch copy of the real corpus, capture one turn, then crash at each boundary: before
+the spool `fsync`, after the spool but before the daemon, after the SQLite write but before
+the vault replace, and after the vault replace but before the commit. For each:
+
+- restore from a `VACUUM INTO` backup plus the spool;
+- delete the host session;
+- compare full content, ids, evidence links and the briefing — not counts.
+
+Pass requires that no acknowledged write is missing, no duplicate trace appears, and the
+briefing still names the active thread. Also test: textless and tool-only turns, repeated
+identical text, compaction attribution, two people with the same name, and a changed
+assistant reply forcing re-extraction.
 
 ## Sequencing notes
 
 - The plugin spike is the **first task of phase 1**, before the capture schema is frozen for
-  the adapter. If V1 hooks do not load, the fallback is a read-only tail of `opencode.db`
-  (adapter-side, allowed to be host-specific) plus an MCP-only retrieval path. That is worse,
-  not impossible, and it is why the spool and the backfill exist.
+  the adapter. If V1 hooks do not load, capture falls back in order to the V2
+  `aiSDK.language` wrapper, then to a read-only tail of `opencode.db`; both are reported as
+  degraded, and neither is a silent substitute. The spool and the backfill are why this is
+  survivable rather than fatal.
 - Free-tier rate limits make the backfill extraction a multi-day job. It is queued, resumable,
   and visible in `doctor`; it does not block phases 1–4.

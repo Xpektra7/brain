@@ -48,11 +48,47 @@
 
 Storage split (decided 2026-12-07):
 
-- **Trace** is high-volume and append-only. SQLite is canonical; the vault gets a daily
-  markdown export. `reindex` re-derives the index from SQLite, not the reverse.
-- **Engram, entity, thread, decision, core** are low-volume and human-meaningful. Markdown
-  is canonical; SQLite is the index. `reindex` rebuilds these from the vault.
+- **Trace and source** are high-volume and append-only. SQLite is canonical; the vault gets
+  a daily markdown export for reading. `reindex` never rebuilds trace from that export.
+- **Core, thread, decision, artifact, entity, alias, engram** are low-volume and
+  human-meaningful. Markdown is canonical; SQLite is the index. `reindex` rebuilds these
+  from the vault.
+- **Mentions, evidence spans, FTS** are derived deterministically from trace and curated
+  records. They are rebuildable; they are not canonical anywhere.
 - If a table cannot be rebuilt from its canonical source, its data is in the wrong place.
+
+### Durability contract
+
+"Vault is canonical" is only true if the file is durable before the change is acknowledged.
+The order is fixed and applies to every curated write:
+
+1. Write `file.tmp` in the target directory.
+2. `fsync(file.tmp)`, `rename(file.tmp, file)`, `fsync(directory)`.
+3. Update `index.db` in one transaction.
+4. Return success. `git commit` is batched and may lag; the commit is not the durability
+   boundary, the renamed file is.
+
+A crash between 2 and 3 leaves the vault ahead; `reindex` repairs the index. A crash before
+2 leaves nothing acknowledged. There is no ordering in which the index claims a curated fact
+the vault never received.
+
+**Trace is different.** It is written to the spool first and flushed by the daemon, so its
+acknowledgement boundary is the spool `fsync`. That is why trace is SQLite-canonical and
+exported daily rather than written to markdown per turn.
+
+### Corruption and recovery
+
+- **Recovery point objective:** one spool flush for trace, zero acknowledged writes for the
+  curated layer.
+- **Backup:** `brain backup --out <path>` uses SQLite `VACUUM INTO`, which is consistent
+  with WAL and produces a single file. Run daily; keep 7.
+- **Restore trace:** stop `braind`, replace `index.db` with the backup, start. The spool, if
+  non-empty, replays on top.
+- **Restore curated:** restore the vault (git), then `brain reindex`. Never restore the
+  curated layer *from a database backup alone* and never restore trace from the vault.
+- **Verification:** `brain doctor --deep` runs `PRAGMA quick_check`, compares trace and FTS
+  row counts, checks evidence targets, and reports the last backup age. A backup that has
+  never been restored is not a backup; the drill in 07 (A6) proves it.
 
 ## File formats
 
@@ -224,12 +260,12 @@ release, which is the real escape hatch.
 
 ## Backup and restore
 
-- **Backup:** the vault git repo plus `index.db` (if trace is SQLite-canonical). A backup is
-  `git bundle` + a copy of the database, or `brain export`.
-- **Restore:** copy the tree, `brain reindex`, `braind start`. If the database is intact, no
-  reindex is needed.
+- **Backup:** the vault git repo plus a `VACUUM INTO` snapshot of `index.db`. A backup is
+  `git bundle` + `brain backup --out`. Keep 7 daily.
+- **Restore:** copy the tree, restore the database snapshot, `brain reindex` for the curated
+  tables, `braind start`. The spool replays if it survived.
 - **Verification:** `brain doctor --deep` re-runs `reindex` into a temporary database and
-  compares counts. This is also the vault-sufficiency test.
+  compares content hashes, not just row counts. This is also the vault-sufficiency test.
 
 ## Doctor
 
@@ -245,7 +281,7 @@ freshness     last trace 12m ago · last consolidation 2d ago
 queue         3 pending (extract), 0 failed, 0 dead
 degraded      none
 
-counts        traces 7,432 · engrams 1,204 · core 96 · entities 318 · threads 5
+counts        traces 11,917 · engrams 1,204 · core 96 · entities 318 · threads 5
               decisions 14 · questions 2 open
 retrieval     p95 41 ms (7d), 0 queries with 0 results (7d)
 coverage      traces extracted 71% · engrams cited 88% · core with evidence 100%
