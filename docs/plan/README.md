@@ -31,6 +31,7 @@ small, auditable, single-user brain that any agent can talk to.
 | [08-risks.md](08-risks.md) | Risk register, open questions, known limits |
 | [09-review.md](09-review.md) | First independent review, dispositions, what changed |
 | [10-review-2.md](10-review-2.md) | Second and third reviews, verified defects, repairs |
+| [11-capture-status.md](11-capture-status.md) | Current limitations and corrections to earlier durability claims |
 
 ## Principles
 

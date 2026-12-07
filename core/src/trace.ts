@@ -44,29 +44,30 @@ ON CONFLICT(id) DO UPDATE SET
   seq = COALESCE(excluded.seq, trace.seq),
   content_hash = excluded.content_hash,
   assistant_chars = MAX(COALESCE(excluded.assistant_chars, 0), COALESCE(trace.assistant_chars, 0)),
-  truncated = MAX(excluded.truncated, trace.truncated),
+  truncated = CASE WHEN excluded.assistant_text IS NOT NULL AND excluded.assistant_text IS NOT trace.assistant_text THEN excluded.truncated ELSE trace.truncated END,
   extraction = CASE
     WHEN trace.kind = 'conversation' AND trace.content_hash IS NOT excluded.content_hash THEN 'pending'
     ELSE trace.extraction
   END
 `;
 
-export function upsertTrace(db: BrainDb, input: TraceInput): string {
+export function upsertTrace(db: BrainDb, input: TraceInput, onConflict?: () => void): string {
   const externalId = input.externalId?.trim();
   if (!externalId) throw new Error("trace externalId is required");
 
   const id = shortId("trc", input.sourceId, externalId);
   const existing = db
-    .prepare("SELECT source_id, external_id FROM trace WHERE id = ?")
-    .get(id) as { source_id: string; external_id: string } | undefined;
+    .prepare("SELECT source_id, external_id, assistant_text FROM trace WHERE id = ?")
+    .get(id) as { source_id: string; external_id: string; assistant_text: string | null } | undefined;
   if (existing && (existing.source_id !== input.sourceId || existing.external_id !== externalId)) {
     throw new Error(`trace id collision on ${id}: ${existing.source_id}/${existing.external_id}`);
   }
 
   const kind = input.kind ?? "conversation";
-  const rawAssistant = input.assistantText?.trim() ? input.assistantText : null;
-  const clipped = rawAssistant ? clip(rawAssistant, MAX_ASSISTANT) : null;
-  const assistant = clipped?.text ?? null;
+  const rawAssistant = input.assistantText || null;
+  const shorter = Boolean(rawAssistant && existing?.assistant_text && rawAssistant.length < existing.assistant_text.length);
+  if (shorter && rawAssistant !== existing?.assistant_text) onConflict?.();
+  const assistant = shorter ? existing!.assistant_text : rawAssistant;
 
   db.prepare(UPSERT).run(
     id,
@@ -80,11 +81,11 @@ export function upsertTrace(db: BrainDb, input: TraceInput): string {
     input.modelId ?? null,
     input.startedAt,
     input.completedAt ?? null,
-    digest(input.userText, assistant ?? ""),
+    digest(input.userText, assistant ?? existing?.assistant_text ?? ""),
     kind,
     kind === "conversation" ? "pending" : "skipped",
     rawAssistant?.length ?? null,
-    clipped?.truncated ? 1 : 0,
+    0,
   );
 
   return id;

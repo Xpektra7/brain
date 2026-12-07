@@ -2,6 +2,7 @@
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { Database } from "bun:sqlite";
 import {
   backup,
   brainHome,
@@ -16,7 +17,7 @@ import {
 
 const args = process.argv.slice(2);
 const command = args[0] ?? "help";
-const VALUE_FLAGS = new Set(["limit", "db", "home", "out"]);
+const VALUE_FLAGS = new Set(["limit", "db", "home", "out", "attachments", "allow-root"]);
 
 function positionals(): string[] {
   const out: string[] = [];
@@ -42,6 +43,18 @@ function flag(name: string): string | undefined {
 
 function has(name: string): boolean {
   return args.some((a) => a === `--${name}` || a.startsWith(`--${name}=`));
+}
+
+function allowRoots(): string[] {
+  const roots: string[] = [];
+  for (let i = 1; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg !== "--allow-root" && !arg.startsWith("--allow-root=")) continue;
+    const root = arg === "--allow-root" ? args[++i] : arg.slice("--allow-root=".length);
+    if (!root || root.startsWith("--")) throw new Error("--allow-root requires a path");
+    roots.push(root);
+  }
+  return roots;
 }
 
 function human(bytes: number): string {
@@ -101,9 +114,11 @@ function cmdImport(): void {
   const dryRun = has("dry-run");
   const includeLegacy = !has("no-legacy");
 
-  const db = openBrain();
+  const attachments = flag("attachments") ?? "safe";
+  if (!["none", "safe", "all"].includes(attachments)) throw new Error("invalid attachments mode");
+  const db = dryRun ? openRead() : openBrain();
   const before = countsByKind(db);
-  const report = importOpencode(db, { sourcePath: source, limit, dryRun, includeLegacy });
+  const report = importOpencode(db, { sourcePath: source, limit, dryRun, includeLegacy, attachments: attachments as "none" | "safe" | "all", allowRoots: allowRoots() });
   const after = dryRun ? before : countsByKind(db);
   db.close();
 
@@ -120,6 +135,11 @@ function cmdImport(): void {
 
   console.log(`source      ${source} (read-only)`);
   console.log(`sessions    ${report.sessions}`);
+  console.log(`raw rows    ${report.rawSeen} seen, ${report.rawInserted} new versions, ${report.rawEncoded} encoded values`);
+  if (report.attachments) {
+    const a = report.attachments;
+    console.log(`attachments ${a.embedded} embedded, ${a.stored} readable files, ${a.missing} missing, ${a.unsupported} unsupported, ${a.oversized} oversized, ${a.blocked} blocked`);
+  }
   console.log(`turns       ${report.turns}`);
   console.log(`textless    ${report.textless}`);
   console.log(`tool calls  ${report.tools}`);
@@ -127,6 +147,7 @@ function cmdImport(): void {
   console.log(`orphans     ${report.orphans}`);
   console.log(`malformed   ${report.malformed}`);
   console.log(`conflicts   ${report.conflicts}`);
+  console.log(`replays     ${report.replayConflicts} shorter conflicts`);
   console.log(`unknown     ${report.unknownRoles} non-user/assistant roles`);
   console.log(`skipped     ${report.skipped}`);
   console.log(`text        ${human(report.bytes)}`);
@@ -228,9 +249,13 @@ function cmdBackup(): void {
     console.error("usage: brain backup --out <path>");
     process.exit(1);
   }
-  const db = openBrain();
-  backup(db, out);
-  db.close();
+  requireDatabase();
+  const db = new Database(dbPath(), { readonly: true });
+  try {
+    backup(db, out);
+  } finally {
+    db.close();
+  }
   console.log(`backup written to ${out}`);
 }
 
@@ -239,7 +264,7 @@ function cmdHelp(): void {
 
 usage:
   brain init
-  brain import opencode [--db PATH] [--limit N] [--dry-run] [--no-legacy] [--json]
+  brain import opencode [--db PATH] [--limit N] [--dry-run] [--no-legacy] [--attachments none|safe|all] [--allow-root PATH]... [--json]
   brain stats [--json]
   brain search <query> [--limit N] [--json]
   brain doctor

@@ -80,9 +80,35 @@ ALTER TABLE trace ADD COLUMN raw_meta TEXT;
 CREATE INDEX IF NOT EXISTS trace_source ON trace(source_id, external_id);
 `;
 
+const V3 = `
+CREATE TABLE raw_record (
+  source_path TEXT NOT NULL,
+  table_name TEXT NOT NULL,
+  record_key TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  row_json TEXT NOT NULL,
+  captured_at INTEGER NOT NULL,
+  PRIMARY KEY (source_path, table_name, record_key, content_hash)
+);
+CREATE INDEX raw_record_lookup ON raw_record(source_path, table_name, record_key);
+`;
+
+const V4 = `
+CREATE TABLE raw_attachment (
+  source_path TEXT NOT NULL,
+  uri TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  content BLOB NOT NULL,
+  captured_at INTEGER NOT NULL,
+  PRIMARY KEY (source_path, uri, content_hash)
+);
+`;
+
 export const migrations: Migration[] = [
   { version: 1, name: "trace and source", up: (db) => db.exec(V1) },
   { version: 2, name: "lossless trace columns", up: (db) => db.exec(V2) },
+  { version: 3, name: "raw source record archive", up: (db) => db.exec(V3) },
+  { version: 4, name: "raw attachment archive", up: (db) => db.exec(V4) },
 ];
 
 export const SCHEMA_VERSION = migrations[migrations.length - 1].version;

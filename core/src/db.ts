@@ -55,7 +55,7 @@ export function migrate(db: BrainDb): void {
 }
 
 export function openBrain(home = brainHome(), opts: OpenOptions = {}): BrainDb {
-  mkdirSync(home, { recursive: true });
+  if (!opts.readonly) mkdirSync(home, { recursive: true });
   const file = dbPath(home);
 
   if (opts.readonly && !existsSync(file)) {
@@ -66,13 +66,7 @@ export function openBrain(home = brainHome(), opts: OpenOptions = {}): BrainDb {
     const probe = new Database(file, { readonly: true });
     const version = userVersion(probe);
     probe.close();
-    if (version < SCHEMA_VERSION) {
-      const writer = new Database(file);
-      writer.exec("PRAGMA busy_timeout = 5000");
-      writer.exec("PRAGMA foreign_keys = ON");
-      migrate(writer);
-      writer.close();
-    } else if (version > SCHEMA_VERSION) {
+    if (version > SCHEMA_VERSION) {
       throw new Error(
         `database schema v${version} is newer than this build (v${SCHEMA_VERSION}); refusing to open`,
       );
@@ -82,13 +76,23 @@ export function openBrain(home = brainHome(), opts: OpenOptions = {}): BrainDb {
     return db;
   }
 
+  const existed = existsSync(file);
   const db = new Database(file);
-  db.exec("PRAGMA busy_timeout = 5000");
-  db.exec("PRAGMA journal_mode = WAL");
-  db.exec("PRAGMA synchronous = NORMAL");
-  db.exec("PRAGMA foreign_keys = ON");
-  migrate(db);
-  return db;
+  try {
+    const version = userVersion(db);
+    if (existed && version < SCHEMA_VERSION) {
+      backup(db, `${file}.v${version}-${Date.now()}.bak`);
+    }
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.exec("PRAGMA journal_mode = WAL");
+    db.exec("PRAGMA synchronous = NORMAL");
+    db.exec("PRAGMA foreign_keys = ON");
+    migrate(db);
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }
 
 export function schemaVersion(db: BrainDb): string {
