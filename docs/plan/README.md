@@ -64,7 +64,7 @@ small, auditable, single-user brain that any agent can talk to.
 | 7 | No pronoun or anaphora guessing | "she" is not a key. Resolution happens through explicit entity mentions and session-local binding only |
 | 8 | Lite deterministic extraction at bank time | Dates, times, codes, URLs, emails, phones, money, identity patterns, corrections, negations — free and reliable |
 | 9 | JSONL/HTTP daemon is the single writer | Removes the single-writer lock class of failure; enables multiple hosts and clients |
-| 10 | Markdown vault is canonical, SQLite is a rebuildable index | Data outlives the code; `reindex` from vault must always work |
+| 10 | SQLite is canonical for `trace`; the vault is canonical for the curated layer (core, threads, decisions, entities, engrams). Traces get a daily markdown export | 524 MB of trace as markdown means a commit per turn and a sync layer; the curated layer is where human-readable diffs actually matter |
 | 11 | Retrieval: core always, top-K engrams, traces tool-only | Traces are too large to inject; engrams are the retrieval unit |
 | 12 | Query-side entity cross-reference runs automatically | A list of 30 names must hit known entities without the model asking |
 | 13 | Single `memory` tool with modes | One tool, many verbs — less prompt surface than six tools |

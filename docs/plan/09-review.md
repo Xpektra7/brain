@@ -9,6 +9,14 @@ Two reviews were attempted. The first (GPT-6 Luna) failed at the provider with a
 error and produced nothing. The second (MiMo V2.6 Flash, free) completed and is the basis of
 this record.
 
+## Decisions on the recommendations (2026-12-07)
+
+| Recommendation | Decision |
+|---|---|
+| F4 — hybrid storage | **Accepted.** SQLite is canonical for `trace`; the vault is canonical for the curated layer; traces get a daily markdown export. Chosen for size and write cost. |
+| F14 — cut `depends_on` | **Rejected.** The SIWES → CV → LinkedIn chain is the motivating case. `depends_on` stays, alongside `parent_id` and `supersedes`. |
+| F18 — manual consolidation | **Accepted.** `consolidation.auto` defaults to `false` and is switched on only after the drift canary (A3) passes. |
+
 ## Findings and dispositions
 
 ### F1 — "Hooks are an optimisation" is false for capture

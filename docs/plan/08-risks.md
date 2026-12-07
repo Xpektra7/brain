@@ -150,9 +150,9 @@ printed, recipient confirmation, `age` only (no fallback).
 
 | # | Question | Owner | Default if unresolved |
 |---|---|---|---|
-| 1 | Is markdown canonical for trace, or only for the curated layer? | user | hybrid: SQLite for trace, vault for core/threads/decisions |
-| 2 | Does the thread model need `depends_on`, or only `parent_id`? | user | keep `depends_on`; the SIWES → CV case needs it |
-| 3 | Automatic consolidation on by default, or manual until the drift test passes? | user | manual first |
+| 1 | Is markdown canonical for trace, or only for the curated layer? | user | **resolved 2026-12-07:** SQLite canonical for trace, daily markdown export |
+| 2 | Does the thread model need `depends_on`, or only `parent_id`? | user | **resolved 2026-12-07:** keep `depends_on` |
+| 3 | Automatic consolidation on by default, or manual until the drift test passes? | user | **resolved 2026-12-07:** manual until the drift canary (A3) passes |
 | 4 | Embedding backend at phase 3: `sqlite-vec` via `loadExtension`, `usearch`, or pure-JS cosine? | implementation | benchmark all three on the real corpus |
 | 5 | Should trace be compressed after 12 months? | user | keep raw; revisit at 5 GB |
 | 6 | Per-project scoping: one global brain, or project-scoped views? | user | global brain, project as metadata |

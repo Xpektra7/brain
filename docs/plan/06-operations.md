@@ -46,14 +46,13 @@
     extract.log
 ```
 
-Storage split (pending the decision recorded in 09-review):
+Storage split (decided 2026-12-07):
 
-- **Trace** is high-volume and append-only. SQLite is the efficient primary copy; the vault
-  gets a daily markdown export, not a per-turn write.
+- **Trace** is high-volume and append-only. SQLite is canonical; the vault gets a daily
+  markdown export. `reindex` re-derives the index from SQLite, not the reverse.
 - **Engram, entity, thread, decision, core** are low-volume and human-meaningful. Markdown
-  is canonical; SQLite is the index.
-- Either way, `reindex` must be able to reconstruct everything it claims to index. If a
-  table cannot be rebuilt, its data belongs in the vault.
+  is canonical; SQLite is the index. `reindex` rebuilds these from the vault.
+- If a table cannot be rebuilt from its canonical source, its data is in the wrong place.
 
 ## File formats
 
