@@ -1,0 +1,233 @@
+#!/usr/bin/env bun
+import { existsSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import {
+  brainHome,
+  dbPath,
+  importOpencode,
+  openBrain,
+  schemaVersion,
+  searchTraces,
+  stats,
+} from "brain-core";
+
+const args = process.argv.slice(2);
+const command = args[0] ?? "help";
+
+const VALUE_FLAGS = new Set(["limit", "db", "home"]);
+
+function positionals(): string[] {
+  const out: string[] = [];
+  for (let i = 1; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg.startsWith("--")) {
+      if (!arg.includes("=") && VALUE_FLAGS.has(arg.slice(2))) i += 1;
+      continue;
+    }
+    out.push(arg);
+  }
+  return out;
+}
+
+function flag(name: string): string | undefined {
+  const hit = args.find((a) => a === `--${name}` || a.startsWith(`--${name}=`));
+  if (!hit) return undefined;
+  if (hit.includes("=")) return hit.slice(hit.indexOf("=") + 1);
+  const index = args.indexOf(hit);
+  const next = args[index + 1];
+  return next && !next.startsWith("--") ? next : "true";
+}
+
+function has(name: string): boolean {
+  return args.some((a) => a === `--${name}` || a.startsWith(`--${name}=`));
+}
+
+function human(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+function when(ms: number | null): string {
+  if (!ms) return "—";
+  return new Date(ms).toISOString().replace("T", " ").slice(0, 16);
+}
+
+function defaultSource(): string {
+  return join(homedir(), ".local/share/opencode/opencode.db");
+}
+
+function cmdInit(): void {
+  const home = brainHome();
+  const db = openBrain(home);
+  db.close();
+  console.log(`brain home: ${home}`);
+  console.log(`database:   ${dbPath(home)}`);
+  const check = openBrain(home);
+  console.log(`schema:     v${schemaVersion(check)}`);
+  check.close();
+}
+
+function countsByKind(db: ReturnType<typeof openBrain>): Record<string, number> {
+  const rows = db.prepare("SELECT kind, COUNT(*) AS c FROM trace GROUP BY kind").all() as Array<{
+    kind: string;
+    c: number;
+  }>;
+  return Object.fromEntries(rows.map((row) => [row.kind, row.c]));
+}
+
+function cmdImport(): void {
+  const source = flag("db") ?? defaultSource();
+  if (!existsSync(source)) {
+    console.error(`source not found: ${source}`);
+    process.exit(1);
+  }
+  const limit = flag("limit") ? Number(flag("limit")) : undefined;
+  const dryRun = has("dry-run");
+  const includeLegacy = !has("no-legacy");
+
+  const db = openBrain();
+  const before = countsByKind(db);
+  const report = importOpencode(db, { sourcePath: source, limit, dryRun, includeLegacy });
+  const after = countsByKind(db);
+  db.close();
+
+  const addedConversations = (after.conversation ?? 0) - (before.conversation ?? 0);
+  const addedTools = (after.tool ?? 0) - (before.tool ?? 0);
+
+  if (has("json")) {
+    console.log(
+      JSON.stringify(
+        { ...report, addedConversations, addedTools, dryRun },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
+  console.log(`source      ${source} (read-only)`);
+  console.log(`sessions    ${report.sessions}`);
+  console.log(`turns       ${report.turns}`);
+  console.log(`tool calls  ${report.tools}`);
+  console.log(`orphans     ${report.orphans}`);
+  console.log(`skipped     ${report.skipped}`);
+  console.log(`text        ${human(report.bytes)}`);
+  console.log(`elapsed     ${(report.elapsedMs / 1000).toFixed(2)}s`);
+  console.log(
+    `new         ${addedConversations} conversations, ${addedTools} tool traces${
+      dryRun ? " (dry run, nothing written)" : ""
+    }`,
+  );
+}
+
+function cmdStats(): void {
+  const home = brainHome();
+  const db = openBrain(home);
+  const size = existsSync(dbPath(home)) ? statSync(dbPath(home)).size : 0;
+  const report = stats(db, size, schemaVersion(db));
+  db.close();
+
+  if (has("json")) {
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
+
+  console.log(`schema      v${report.schemaVersion}`);
+  console.log(`database    ${human(report.sizeBytes)}`);
+  console.log(`sources     ${report.sources}`);
+  console.log(`sessions    ${report.sessions}`);
+  console.log(`traces      ${report.traces}`);
+  console.log(`text        ${human(report.bytes)}`);
+  console.log(`range       ${when(report.firstAt)} → ${when(report.lastAt)}`);
+  console.log(`pending     ${report.pending} conversations awaiting extraction`);
+  console.log("");
+  console.log("by kind");
+  for (const row of report.byKind) {
+    console.log(`  ${row.kind.padEnd(14)} ${String(row.count).padStart(6)}  ${human(row.bytes)}`);
+  }
+}
+
+function cmdSearch(): void {
+  const query = positionals().join(" ").trim();
+  if (!query) {
+    console.error("usage: brain search <query>");
+    process.exit(1);
+  }
+  const limit = flag("limit") ? Number(flag("limit")) : 10;
+  const db = openBrain();
+  const rows = searchTraces(db, query, limit);
+  db.close();
+
+  if (has("json")) {
+    console.log(JSON.stringify(rows, null, 2));
+    return;
+  }
+
+  for (const row of rows) {
+    console.log(`${when(row.started_at)}  ${row.kind}  ${row.id}`);
+    console.log(`  ${row.snippet.replace(/\s+/g, " ").slice(0, 240)}`);
+  }
+  if (rows.length === 0) console.log("no results");
+}
+
+function cmdDoctor(): void {
+  const home = brainHome();
+  const db = openBrain(home);
+  const size = existsSync(dbPath(home)) ? statSync(dbPath(home)).size : 0;
+  const report = stats(db, size, schemaVersion(db));
+  db.close();
+
+  const warnings: string[] = [];
+  if (report.traces === 0) warnings.push("no traces banked");
+  if (report.pending > 0) warnings.push(`${report.pending} conversations pending extraction`);
+  if (report.lastAt && Date.now() - report.lastAt > 7 * 24 * 3600 * 1000) {
+    warnings.push(`last trace is ${when(report.lastAt)}`);
+  }
+
+  console.log(`brain home  ${home}`);
+  console.log(`database    ${human(report.sizeBytes)} (schema v${report.schemaVersion})`);
+  console.log(`traces      ${report.traces} across ${report.sessions} sessions`);
+  console.log(`pending     ${report.pending}`);
+  console.log(`warnings    ${warnings.length === 0 ? "none" : warnings.join("; ")}`);
+}
+
+function cmdHelp(): void {
+  console.log(`brain — local-first agent memory
+
+usage:
+  brain init
+  brain import opencode [--db PATH] [--limit N] [--dry-run] [--no-legacy] [--json]
+  brain stats [--json]
+  brain search <query> [--limit N] [--json]
+  brain doctor
+
+environment:
+  BRAIN_HOME   default ~/.brain`);
+}
+
+switch (command) {
+  case "init":
+    cmdInit();
+    break;
+  case "import":
+    if (positionals()[0] !== "opencode") {
+      console.error("usage: brain import opencode [--db PATH]");
+      process.exit(1);
+    }
+    cmdImport();
+    break;
+  case "stats":
+    cmdStats();
+    break;
+  case "search":
+    cmdSearch();
+    break;
+  case "doctor":
+    cmdDoctor();
+    break;
+  default:
+    cmdHelp();
+}
