@@ -51,9 +51,9 @@ write path, `brain reindex`, `brain sync`, the single-writer `braind` daemon wit
 crash-safe spool, `start`/`stop`/`status`, optional interval ingest inside the daemon, the `reindex --check` drift canary, and rule/LLM
 extraction (`brain extract --rules|--llm`) are live and verified on scratch data. The
 OpenCode plugin spike is still open and remains deferred until it can run in a sandbox.
-Entity creation, promoting a question answer into memory, decisions/threads from extraction,
-automatic core promotion/demotion, and fuzzy consolidation are still open. Manual promotion is
-live via `brain core promote`; exact-claim dedupe is live via `brain consolidate`. Question review itself is live via `brain question list|answer`, and engram
+Phase 2 entity creation, promoting a question answer into memory, decisions/threads from
+extraction, automatic core promotion/demotion, and fuzzy consolidation are still open. Manual promotion is live via `brain core promote`; exact-claim dedupe is live via
+`brain consolidate`; the MCP server is live via `brain mcp`. Question review itself is live via `brain question list|answer`, and engram
 curation is live via `brain engram list|retract|restore`.
 
 Exit criteria:

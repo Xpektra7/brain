@@ -1,0 +1,312 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import {
+  addEngram,
+  brainHome,
+  buildBriefing,
+  findThread,
+  getEngram,
+  initVault,
+  openBrain,
+  openVault,
+  searchMemory,
+  type BrainDb,
+  type SearchKind,
+} from "brain-core";
+
+const SERVER = { name: "brain", version: "0.1.0" };
+const PROTOCOL = "2024-11-05";
+
+interface RpcRequest {
+  jsonrpc: string;
+  id?: string | number | null;
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+const TOOLS = [
+  {
+    name: "memory_search",
+    description: "Search durable memory (engrams) and captured conversation traces.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Full-text query." },
+        kind: { type: "string", enum: ["all", "engram", "trace"], default: "all" },
+        limit: { type: "integer", minimum: 1, maximum: 50, default: 10 },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "memory_context",
+    description: "Return the session-start briefing: freshness, threads, decisions, engrams, core, and open questions.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        thread: { type: "string", description: "Optional thread id or slug to focus." },
+        limit: { type: "integer", minimum: 1, maximum: 50, default: 5 },
+      },
+    },
+  },
+  {
+    name: "memory_read",
+    description: "Read one engram, trace, thread, or decision by id (thread slug also accepted).",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"],
+    },
+  },
+  {
+    name: "memory_add",
+    description: "Store a durable, self-contained claim with evidence. Goes through the daemon when it is running.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        claim: { type: "string", description: "Self-contained sentence; no unresolved pronouns." },
+        kind: { type: "string", default: "fact" },
+        predicate: { type: "string" },
+        objectText: { type: "string" },
+        confidence: { type: "number", minimum: 0, maximum: 1 },
+        evidence: { type: "array", items: { type: "string" } },
+        threadId: { type: "string" },
+      },
+      required: ["claim"],
+    },
+  },
+];
+
+let readDb: BrainDb | null = null;
+
+function reader(): BrainDb {
+  if (!readDb) readDb = openBrain(brainHome(), { readonly: true });
+  return readDb;
+}
+
+function socketPath(): string {
+  return join(brainHome(), "braind.sock");
+}
+
+async function callDaemon(body: unknown): Promise<Record<string, unknown> | null> {
+  if (!existsSync(socketPath())) return null;
+  try {
+    const response = await fetch("http://localhost/v1/engram", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      unix: socketPath(),
+    } as RequestInit & { unix: string });
+    if (!response.ok) return null;
+    return (await response.json()) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+function text(value: unknown): { type: "text"; text: string } {
+  return { type: "text", text: typeof value === "string" ? value : JSON.stringify(value, null, 2) };
+}
+
+function formatWhen(at: number | null): string {
+  if (!at) return "";
+  return new Date(at).toISOString().replace("T", " ").slice(0, 16);
+}
+
+function search(args: Record<string, unknown>): string {
+  const query = typeof args.query === "string" ? args.query.trim() : "";
+  if (!query) throw new Error("query is required");
+  const kind = (typeof args.kind === "string" ? args.kind : "all") as SearchKind;
+  const limit = typeof args.limit === "number" ? Math.max(1, Math.min(50, args.limit)) : 10;
+  const hits = searchMemory(reader(), query, { kind, limit });
+  if (hits.length === 0) return `no results for ${JSON.stringify(query)}`;
+  return hits
+    .map((hit) => {
+      const at = hit.at ? `${formatWhen(hit.at)}  ` : "";
+      return `${at}[${hit.type}/${hit.kind}] ${hit.id}\n  ${hit.snippet}`;
+    })
+    .join("\n");
+}
+
+function context(args: Record<string, unknown>): string {
+  const db = reader();
+  const thread = typeof args.thread === "string" ? args.thread : undefined;
+  if (thread && !findThread(db, thread)) throw new Error(`unknown thread: ${thread}`);
+  const limit = typeof args.limit === "number" ? Math.max(1, Math.min(50, args.limit)) : 5;
+  const brief = buildBriefing(db, { threadRef: thread, limit });
+  const lines: string[] = [];
+  lines.push(`briefing ${formatWhen(brief.generatedAt)}`);
+  if (brief.focus) lines.push(`focus   ${brief.focus.slug}  ${brief.focus.title}`);
+  lines.push(
+    `fresh   last trace ${formatWhen(brief.freshness.lastTraceAt)} · ` +
+      `${brief.freshness.pendingExtraction} pending · ${brief.freshness.openQuestions} questions`,
+  );
+  for (const row of brief.threads) {
+    lines.push(`thread  ${row.slug} [${row.status}] ${row.title}${row.nextAction ? ` · next: ${row.nextAction}` : ""}`);
+  }
+  for (const row of brief.decisions) {
+    lines.push(`decision ${row.statement}${row.rationale ? ` · because ${row.rationale}` : ""}`);
+  }
+  for (const row of brief.engrams) lines.push(`engram  [${row.kind}] ${row.claim}`);
+  for (const row of brief.core) lines.push(`core    ${row.section} · ${row.content}`);
+  for (const row of brief.questions) lines.push(`question ${row.question}`);
+  return lines.join("\n");
+}
+
+function read(args: Record<string, unknown>): string {
+  const id = typeof args.id === "string" ? args.id : "";
+  if (!id) throw new Error("id is required");
+  const db = reader();
+  if (id.startsWith("eng_")) {
+    const engram = getEngram(db, id);
+    if (!engram) throw new Error(`unknown engram: ${id}`);
+    return [
+      `${engram.id}  [${engram.kind}/${engram.status}] confidence ${engram.confidence}`,
+      engram.claim,
+      engram.predicate ? `predicate ${engram.predicate}${engram.object_text ? ` → ${engram.object_text}` : ""}` : "",
+      `evidence  ${engram.evidence.join(", ")}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+  if (id.startsWith("trc_")) {
+    const row = db.prepare("SELECT * FROM trace WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+    if (!row) throw new Error(`unknown trace: ${id}`);
+    return [
+      `${row.id}  ${row.kind}  ${formatWhen(Number(row.started_at))}`,
+      String(row.user_text ?? ""),
+      row.assistant_text ? `--- assistant ---\n${String(row.assistant_text)}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+  const thread = findThread(db, id);
+  if (thread) {
+    return [
+      `${thread.id}  ${thread.slug}  [${thread.status}]`,
+      thread.title,
+      thread.goal ? `goal  ${thread.goal}` : "",
+      thread.next_action ? `next  ${thread.next_action}` : "",
+      thread.status_reason ? `why   ${thread.status_reason}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+  const decision = db.prepare("SELECT * FROM decision WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+  if (decision) {
+    return [`${decision.id}  [${decision.status}]`, String(decision.statement)].join("\n");
+  }
+  throw new Error(`unknown id: ${id}`);
+}
+
+async function add(args: Record<string, unknown>): Promise<string> {
+  const claim = typeof args.claim === "string" ? args.claim.trim() : "";
+  if (!claim) throw new Error("claim is required");
+  const payload = {
+    claim,
+    kind: typeof args.kind === "string" ? args.kind : "fact",
+    predicate: typeof args.predicate === "string" ? args.predicate : null,
+    objectText: typeof args.objectText === "string" ? args.objectText : null,
+    confidence: typeof args.confidence === "number" ? args.confidence : undefined,
+    threadId: typeof args.threadId === "string" ? args.threadId : null,
+    evidence: Array.isArray(args.evidence) ? args.evidence.filter((value) => typeof value === "string") : [],
+  };
+  const viaDaemon = await callDaemon(payload);
+  if (viaDaemon && viaDaemon.ok) {
+    return `${viaDaemon.created ? "created" : "exists"} ${viaDaemon.id} (daemon)`;
+  }
+  const home = brainHome();
+  initVault(home);
+  const db = openBrain(home);
+  try {
+    const result = addEngram(db, payload, openVault(home));
+    return `${result.created ? "created" : "exists"} ${result.id}`;
+  } finally {
+    db.close();
+  }
+}
+
+async function callTool(name: string, args: Record<string, unknown>): Promise<string> {
+  switch (name) {
+    case "memory_search":
+      return search(args);
+    case "memory_context":
+      return context(args);
+    case "memory_read":
+      return read(args);
+    case "memory_add":
+      return add(args);
+    default:
+      throw new Error(`unknown tool: ${name}`);
+  }
+}
+
+async function handle(line: string): Promise<void> {
+  let request: RpcRequest;
+  try {
+    request = JSON.parse(line) as RpcRequest;
+  } catch {
+    return;
+  }
+  if (request.method === "notifications/initialized" || request.method === "notifications/cancelled") return;
+  const id = request.id ?? null;
+  const reply = (result: unknown): void => {
+    if (request.id === undefined || request.id === null) return;
+    process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
+  };
+  const error = (code: number, message: string): void => {
+    if (request.id === undefined || request.id === null) return;
+    process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } })}\n`);
+  };
+
+  try {
+    switch (request.method) {
+      case "initialize":
+        reply({ protocolVersion: PROTOCOL, capabilities: { tools: {} }, serverInfo: SERVER });
+        return;
+      case "ping":
+        reply({});
+        return;
+      case "tools/list":
+        reply({ tools: TOOLS });
+        return;
+      case "tools/call": {
+        const params = request.params ?? {};
+        const name = typeof params.name === "string" ? params.name : "";
+        const args = (params.arguments as Record<string, unknown> | undefined) ?? {};
+        try {
+          const output = await callTool(name, args);
+          reply({ content: [text(output)] });
+        } catch (toolError) {
+          reply({
+            content: [text(toolError instanceof Error ? toolError.message : String(toolError))],
+            isError: true,
+          });
+        }
+        return;
+      }
+      default:
+        error(-32601, `method not found: ${request.method}`);
+    }
+  } catch (failure) {
+    error(-32603, failure instanceof Error ? failure.message : String(failure));
+  }
+}
+
+export async function runMcp(): Promise<void> {
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for await (const chunk of Bun.stdin.stream()) {
+    buffer += decoder.decode(chunk, { stream: true });
+    let index = buffer.indexOf("\n");
+    while (index >= 0) {
+      const line = buffer.slice(0, index).trim();
+      buffer = buffer.slice(index + 1);
+      if (line) await handle(line);
+      index = buffer.indexOf("\n");
+    }
+  }
+  const tail = buffer.trim();
+  if (tail) await handle(tail);
+  readDb?.close();
+}

@@ -454,3 +454,23 @@ test("retracting an engram is vault-first, reversible, and drift-free", () => {
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("re-adding a known claim keeps vault and index updated_at aligned", async () => {
+  const home = mkdtempSync("/tmp/opencode/brain-readd-");
+  try {
+    initVault(home);
+    const db = openBrain(home);
+    const vault = openVault(home);
+    const first = addEngram(db, { claim: "User uses Bun", predicate: "uses", objectText: "Bun" }, vault);
+    await Bun.sleep(2);
+    const second = addEngram(db, { claim: "User uses Bun", predicate: "uses", objectText: "Bun" }, vault);
+    expect(second.created).toBe(false);
+    expect(second.id).toBe(first.id);
+    const row = getEngram(db, first.id)!;
+    expect(row.updated_at).toBeGreaterThan(row.created_at);
+    expect(vaultDrift(db, vault).inSync).toBe(true);
+    db.close();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

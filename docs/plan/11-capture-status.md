@@ -327,3 +327,42 @@ retraction; a retracted engram is never deleted. The drift canary treats status 
 `superseded_by` as carried fields, so a hand-edit of either is detected. This is the
 curation primitive the extraction review flow needs: low-confidence or wrong facts can be
 rejected without rewriting history, and a later correction can supersede them.
+
+## MCP server (2026-12-08)
+
+`brain mcp` serves the Model Context Protocol over stdio (newline-delimited JSON-RPC
+2.0) and exposes four tools:
+
+- `memory_search` — full-text search over engrams and traces.
+- `memory_context` — the session-start briefing, optionally focused on a thread.
+- `memory_read` — one engram, trace, thread slug, or decision.
+- `memory_add` — store a self-contained claim.
+
+The server opens the index read-only for reads. `memory_add` goes through the running
+daemon's `/v1/engram` route, keeping the single-writer invariant; when the daemon is not
+running it falls back to the same direct vault-first write the CLI uses. The daemon route
+writes the engram markdown before the index row, exactly like `brain add`.
+
+Verified end-to-end with a JSON-RPC client: initialize returned `serverInfo.name = brain`,
+`tools/list` returned the four tools, search returned the stored engram, `memory_add`
+created a searchable engram, and an unknown tool returned `isError`. A second run with the
+daemon up reported `(daemon)` and inserted exactly one row. MCP resources, prompts, and
+transport beyond stdio are not implemented yet.
+
+## Extraction backfill and updated_at repair (2026-12-08)
+
+The full LLM backfill processed 1,044 traces in 235 batches: 1,203 facts, 1,185 new
+engrams, 18 already known, 3 disputes, and 138 new questions. Fifteen model responses
+failed JSON parsing; batches were split, single poison traces were retried, and all three
+traces that still failed were later recovered by raising the response cap from 2,500 to
+4,096 tokens and retrying once at 8,192 tokens when `finish_reason` was `length`. The final
+state has zero pending and zero failed conversation traces.
+
+Re-adding a known claim used to rewrite the vault row with a new `updated_at` without
+updating the index row, which the drift canary correctly flagged. `addEngram` now updates
+`updated_at` on the existing row, and a test asserts the vault and index stay aligned.
+Running `reindex` once healed the 15 affected live rows from the vault.
+
+`brain consolidate` then merged 11 exact-claim groups, retiring 14 engrams and moving 17
+evidence links. After `sync`, `reindex --check` reported zero drift and `doctor` reported no
+warnings.

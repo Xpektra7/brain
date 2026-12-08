@@ -48,6 +48,8 @@ import {
   type ThreadRow,
 } from "brain-core";
 
+import { runMcp } from "./mcp.js";
+
 const args = process.argv.slice(2);
 const command = args[0] ?? "help";
 const VALUE_FLAGS = new Set([
@@ -1499,6 +1501,7 @@ usage:
   brain decision list [--thread REF] [--status S] [--json]
   brain decision reverse <id> [--by REPLACEMENT]
   brain brief [--thread REF] [--limit N] [--json]
+  brain mcp
   brain question list [--status open|answered|all] [--limit N] [--json]
   brain question answer <id> <text> [--json]
   brain reindex [--check] [--force] [--json]
@@ -1567,6 +1570,9 @@ switch (command) {
     break;
   case "engram":
     cmdEngram();
+    break;
+  case "mcp":
+    await runMcp();
     break;
   case "core":
     cmdCore();

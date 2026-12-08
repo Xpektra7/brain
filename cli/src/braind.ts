@@ -4,15 +4,18 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   activeSpoolPath,
+  addEngram,
   appendSpool,
   brainHome,
   clip,
   dbPath,
   finalizeSpool,
   ingestOpencode,
+  initVault,
   MAX_ASSISTANT,
   MAX_TOOL,
   openBrain,
+  openVault,
   replaySpool,
   schemaVersion,
   upsertTrace,
@@ -82,6 +85,8 @@ writeFileSync(pidFile, String(process.pid), { mode: 0o600 });
 
 const db: BrainDb = openBrain(home);
 const activeSpool = activeSpoolPath(home);
+initVault(home);
+const vault = openVault(home);
 
 function ensureSource(trace: TraceInput): void {
   db.prepare(
@@ -284,6 +289,29 @@ const server = Bun.serve({
           addedTotal: after.traces - before.traces,
           dryRun: false,
         });
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/engram") {
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+        const claim = typeof body.claim === "string" ? body.claim.trim() : "";
+        if (!claim) return bad("claim is required");
+        const evidence = Array.isArray(body.evidence)
+          ? body.evidence.filter((value): value is string => typeof value === "string")
+          : [];
+        const result = addEngram(
+          db,
+          {
+            claim,
+            kind: typeof body.kind === "string" ? body.kind : "fact",
+            predicate: typeof body.predicate === "string" ? body.predicate : null,
+            objectText: typeof body.objectText === "string" ? body.objectText : null,
+            confidence: typeof body.confidence === "number" ? body.confidence : undefined,
+            threadId: typeof body.threadId === "string" ? body.threadId : null,
+            evidence,
+          },
+          vault,
+        );
+        return json({ ok: true, ...result });
       }
 
       if (req.method === "POST" && url.pathname === "/v1/shutdown") {

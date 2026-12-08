@@ -206,6 +206,8 @@ export function addEngram(
       row.created_at,
       row.updated_at,
     );
+  } else {
+    db.prepare("UPDATE engram SET updated_at = ? WHERE id = ?").run(row.updated_at, row.id);
   }
 
   const link = db.prepare(

@@ -239,6 +239,7 @@ async function chat(
   apiKey: string,
   model: string,
   messages: Array<{ role: string; content: string }>,
+  maxTokens = 4096,
 ): Promise<ChatResult> {
   const started = Date.now();
   const response = await fetch(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
@@ -247,7 +248,7 @@ async function chat(
       "content-type": "application/json",
       authorization: `Bearer ${apiKey}`,
     },
-    body: JSON.stringify({ model, messages, temperature: 0, max_tokens: 2500 }),
+    body: JSON.stringify({ model, messages, temperature: 0, max_tokens: maxTokens }),
     signal: AbortSignal.timeout(90_000),
   });
   const text = await response.text();
@@ -256,12 +257,16 @@ async function chat(
   }
   const body = JSON.parse(text) as {
     model?: string;
-    choices?: Array<{ message?: { content?: string } }>;
+    choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
     usage?: { prompt_tokens?: number; completion_tokens?: number };
   };
   const content = body.choices?.[0]?.message?.content;
   if (typeof content !== "string" || content.trim().length === 0) {
     throw new Error(`model ${model} returned no content`);
+  }
+  const finishReason = body.choices?.[0]?.finish_reason ?? null;
+  if (finishReason === "length") {
+    throw new Error(`model ${model} hit the token cap`);
   }
   return {
     content,
@@ -284,6 +289,15 @@ async function chatWithFallback(
     try {
       return await chat(baseUrl, apiKey, model, messages);
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes("token cap")) {
+        try {
+          return await chat(baseUrl, apiKey, model, messages, 8192);
+        } catch (retryError) {
+          lastError = retryError;
+          continue;
+        }
+      }
       lastError = error;
     }
   }
