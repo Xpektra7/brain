@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import {
   addCoreEntry,
+  addCoreLink,
   addEngram,
   backup,
   brainHome,
@@ -640,6 +641,46 @@ function cmdCore(): void {
       }, openVault());
       if (jsonOut(result)) return;
       console.log(`${result.created ? "added" : "exists"} ${result.id}`);
+      return;
+    }
+
+    if (parts[0] === "promote") {
+      const ref = parts[1];
+      if (!ref) {
+        console.error("usage: brain core promote <engram-id> [--section S] [--label NAME] [--pinned] [--json]");
+        process.exit(1);
+      }
+      let id = ref;
+      let engram = getEngram(db, id);
+      if (!engram) {
+        const matches = db
+          .prepare("SELECT id FROM engram WHERE id LIKE ? ORDER BY created_at DESC LIMIT 2")
+          .all(`${ref}%`) as Array<{ id: string }>;
+        if (matches.length === 1) {
+          id = matches[0].id;
+          engram = getEngram(db, id);
+        }
+      }
+      if (!engram) throw new Error(`unknown engram: ${ref}`);
+      if (engram.status !== "active") throw new Error(`engram ${engram.id} is ${engram.status}; only active engrams can be promoted`);
+      const vault = openVault();
+      const result = addCoreEntry(
+        db,
+        {
+          section: flag("section") ?? "identity",
+          content: engram.claim,
+          label: flag("label") ?? engram.kind,
+          origin: "consolidated",
+          confidence: engram.confidence ?? undefined,
+          pinned: has("pinned"),
+          threadId: engram.thread_id,
+          supportCount: engram.evidence.length,
+        },
+        vault,
+      );
+      addCoreLink(db, result.id, "evidence", engram.id, Date.now(), vault);
+      if (jsonOut({ ...result, engram: engram.id })) return;
+      console.log(`${result.created ? "promoted" : "exists"} ${result.id} from ${engram.id}`);
       return;
     }
 
@@ -1349,6 +1390,7 @@ usage:
   brain extract --rules|--llm [--limit N] [--batch N] [--model M] [--trace ID] [--thread REF] [--dry-run] [--force] [--json]
   brain core [--section S] [--json]
   brain core add <content> --section S [--label NAME] [--pinned] [--json]
+  brain core promote <engram-id> [--section S] [--label NAME] [--pinned] [--json]
   brain thread new <title> [--slug S] [--goal G] [--next A] [--status S] [--parent REF] [--json]
   brain thread list [--status S] [--limit N] [--json]
   brain thread show <ref> [--depth N] [--json]

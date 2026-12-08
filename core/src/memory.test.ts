@@ -371,3 +371,46 @@ test("v6 adds the knowledge schema without touching traces", () => {
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("CLI promotes an engram into core with an evidence link", () => {
+  const home = mkdtempSync("/tmp/opencode/brain-core-promote-");
+  const cli = join(import.meta.dir, "../../cli/src/main.ts");
+  const run = (...args: string[]) => {
+    const result = Bun.spawnSync({
+      cmd: [process.execPath, cli, ...args],
+      env: { ...process.env, BRAIN_HOME: home },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+    return result.stdout.toString();
+  };
+  try {
+    run("init");
+    const engram = JSON.parse(
+      run("add", "User's name is Imran", "--kind", "fact", "--confidence", "0.9", "--json"),
+    );
+    const promoted = JSON.parse(
+      run("core", "promote", engram.id.slice(0, 8), "--section", "identity", "--label", "name", "--pinned", "--json"),
+    );
+    expect(promoted.created).toBe(true);
+    expect(promoted.engram).toBe(engram.id);
+
+    const entries = JSON.parse(run("core", "--json"));
+    expect(entries).toHaveLength(1);
+    expect(entries[0].content).toBe("User's name is Imran");
+    expect(entries[0].section).toBe("identity");
+    expect(entries[0].pinned).toBe(1);
+
+    const drift = JSON.parse(run("reindex", "--check", "--json"));
+    expect(drift.inSync).toBe(true);
+
+    const again = JSON.parse(
+      run("core", "promote", engram.id, "--section", "identity", "--label", "name", "--pinned", "--json"),
+    );
+    expect(again.created).toBe(false);
+    expect(again.id).toBe(promoted.id);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

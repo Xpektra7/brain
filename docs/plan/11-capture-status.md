@@ -263,3 +263,18 @@ The command refuses to answer an already-answered question and refuses an empty 
 `brain brief` continues to show the open-question count and the questions themselves.
 The answer is currently recorded only on the question; promoting an answer into a core
 identity entry or a resolved engram is a later step.
+
+## Promoting an engram into core (2026-12-08)
+
+`brain core promote <engram-id|prefix> [--section S] [--label NAME] [--pinned] [--json]`
+turns an active engram into a core entry and records a `core_link` of kind `evidence`
+from the core entry to the source engram. The entry inherits the engram's claim, kind as
+the default label, confidence, thread, and evidence count (`support_count`); `origin` is
+`consolidated`. Promotion is idempotent: the deterministic core id means promoting the same
+engram twice reports `exists` instead of duplicating it. Only active engrams can be
+promoted; disputed, retracted, and superseded engrams are refused. The core file is written
+to the vault first, then indexed, so `brain reindex --check` stays in sync.
+
+This is the explicit step in the ladder `trace → engram → core`: a core entry is never
+detached from the evidence that justified it. Automatic promotion of identity predicates
+and demotion when an engram is retracted are still open.
