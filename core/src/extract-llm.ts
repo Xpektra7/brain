@@ -390,6 +390,9 @@ export async function extractLlm(
   const runId = dryRun ? null : shortId("ext", "llm-1", String(Date.now()), String(traces.length));
   if (runId) {
     db.prepare(
+      "UPDATE extraction_run SET finished_at = ?, error_detail = COALESCE(error_detail, 'interrupted') WHERE finished_at IS NULL AND started_at < ?",
+    ).run(Date.now(), Date.now() - 10 * 60 * 1000);
+    db.prepare(
       `INSERT INTO extraction_run (id, started_at, model, prompt_version, traces_in, engrams_out, questions_out, errors)
        VALUES (?, ?, ?, ?, ?, 0, 0, 0)`,
     ).run(runId, Date.now(), primary, PROMPT_VERSION, traces.length);
