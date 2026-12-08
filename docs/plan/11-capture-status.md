@@ -311,3 +311,19 @@ and the last error if a run failed. A failed run does not stop the daemon; the n
 retries. Ingest is synchronous and can block the socket for the length of one import, which
 is acceptable for the current corpus but is a known limitation for very large first imports.
 A systemd user unit is still the recommended way to keep `braind` alive across logins.
+
+## Reviewing and retracting engrams (2026-12-08)
+
+`brain engram list [--status active|retracted|superseded|disputed|all] [--kind K]
+[--origin rule|llm|stated] [--limit N]` lists engrams newest-first, defaulting to active.
+`brain engram retract <id|prefix>` sets `status = 'retracted'`; `--by <replacement>` sets
+`status = 'superseded'` and records `superseded_by`. `brain engram restore <id>` returns an
+engram to `active` and clears `superseded_by`. Prefixes are accepted when they resolve to a
+single engram.
+
+Status changes are vault-first: the markdown file is rewritten before the index row, so a
+crash leaves the vault ahead and `brain reindex` repairs it. Evidence links are preserved on
+retraction; a retracted engram is never deleted. The drift canary treats status and
+`superseded_by` as carried fields, so a hand-edit of either is detected. This is the
+curation primitive the extraction review flow needs: low-confidence or wrong facts can be
+rejected without rewriting history, and a later correction can supersede them.

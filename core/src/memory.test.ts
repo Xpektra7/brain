@@ -8,10 +8,14 @@ import { upsertTrace } from "./trace.js";
 import {
   addCoreEntry,
   addEngram,
+  findEngram,
   getEngram,
   listCoreEntries,
   listEngrams,
+  setEngramStatus,
 } from "./memory.js";
+import { vaultDrift } from "./reindex.js";
+import { initVault, openVault } from "./vault.js";
 import {
   createThread,
   findThread,
@@ -410,6 +414,42 @@ test("CLI promotes an engram into core with an evidence link", () => {
     );
     expect(again.created).toBe(false);
     expect(again.id).toBe(promoted.id);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("retracting an engram is vault-first, reversible, and drift-free", () => {
+  const home = mkdtempSync("/tmp/opencode/brain-retract-");
+  try {
+    initVault(home);
+    const db = openBrain(home);
+    const vault = openVault(home);
+    const first = addEngram(db, { claim: "User lives in Lagos", predicate: "lives_in", objectText: "Lagos" }, vault);
+    const second = addEngram(db, { claim: "User lives in Abuja", predicate: "lives_in", objectText: "Abuja" }, vault);
+
+    expect(findEngram(db, first.id.slice(0, 8))?.id).toBe(first.id);
+    expect(vaultDrift(db, vault).inSync).toBe(true);
+
+    const superseded = setEngramStatus(db, first.id, "superseded", vault, second.id);
+    expect(superseded.status).toBe("superseded");
+    expect(superseded.superseded_by).toBe(second.id);
+    expect(vaultDrift(db, vault).inSync).toBe(true);
+
+    const retracted = setEngramStatus(db, second.id, "retracted", vault);
+    expect(retracted.status).toBe("retracted");
+    expect(retracted.superseded_by).toBeNull();
+    expect(vaultDrift(db, vault).inSync).toBe(true);
+
+    const restored = setEngramStatus(db, first.id, "active", vault);
+    expect(restored.status).toBe("active");
+    expect(restored.superseded_by).toBeNull();
+    expect(vaultDrift(db, vault).inSync).toBe(true);
+
+    expect(listEngrams(db, { status: "retracted" }).map((row) => row.id)).toEqual([second.id]);
+    expect(() => setEngramStatus(db, "eng_missing", "retracted", vault)).toThrow("unknown engram");
+    expect(() => setEngramStatus(db, first.id, "superseded", vault, first.id)).toThrow("cannot supersede itself");
+    db.close();
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

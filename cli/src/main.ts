@@ -18,6 +18,7 @@ import {
   dbPath,
   findDecision,
   findThread,
+  findEngram,
   getEngram,
   extractLlm,
   extractRules,
@@ -37,6 +38,7 @@ import {
   reverseDecision,
   schemaVersion,
   searchMemory,
+  setEngramStatus,
   stats,
   threadContext,
   traceIntegrity,
@@ -619,6 +621,62 @@ function cmdAdd(): void {
     if (jsonOut(result)) return;
     console.log(`${result.created ? "added" : "exists"} ${result.id}`);
     console.log(`evidence ${result.evidence.join(", ")}`);
+  } finally {
+    db.close();
+  }
+}
+
+function cmdEngram(): void {
+  const parts = positionals();
+  const sub = parts[0] ?? "list";
+  const db = sub === "list" ? openRead() : openBrain();
+  try {
+    if (sub === "list") {
+      const status = flag("status") ?? "active";
+      const rows = listEngrams(db, {
+        status: status === "all" ? undefined : status,
+        kind: flag("kind"),
+        origin: flag("origin"),
+        limit: flag("limit") ? Number(flag("limit")) : 20,
+      });
+      if (jsonOut(rows)) return;
+      if (rows.length === 0) {
+        console.log("no engrams");
+        return;
+      }
+      for (const row of rows) {
+        const predicate = row.predicate ? ` ${row.predicate}` : "";
+        const object = row.object_text ? ` → ${row.object_text}` : "";
+        console.log(`${row.id}  [${row.kind}/${row.status}] ${row.confidence}${predicate}${object}`);
+        console.log(`  ${row.claim}`);
+      }
+      return;
+    }
+
+    if (sub === "retract" || sub === "restore") {
+      const ref = parts[1];
+      if (!ref) {
+        console.error(`usage: brain engram ${sub} <engram-id>`);
+        process.exit(1);
+      }
+      const vault = initVault(brainHome());
+      if (sub === "retract") {
+        const by = flag("by") ?? null;
+        const row = setEngramStatus(db, ref, by ? "superseded" : "retracted", vault, by);
+        if (jsonOut(row)) return;
+        console.log(`${row.id} ${row.status}${row.superseded_by ? ` (by ${row.superseded_by})` : ""}`);
+        return;
+      }
+      const row = setEngramStatus(db, ref, "active", vault, null);
+      if (jsonOut(row)) return;
+      console.log(`${row.id} active`);
+      return;
+    }
+
+    console.error("usage: brain engram list [--status S] [--kind K] [--origin O] [--limit N] [--json]");
+    console.error("       brain engram retract <id> [--by REPLACEMENT] [--json]");
+    console.error("       brain engram restore <id> [--json]");
+    process.exit(1);
   } finally {
     db.close();
   }
@@ -1424,6 +1482,9 @@ usage:
   brain backup --out <path>
 
   brain add <claim> [--kind K] [--thread REF] [--confidence N] [--evidence TRACE]... [--json]
+  brain engram list [--status S|all] [--kind K] [--origin O] [--limit N] [--json]
+  brain engram retract <id> [--by REPLACEMENT] [--json]
+  brain engram restore <id> [--json]
   brain extract --rules|--llm [--limit N] [--batch N] [--model M] [--trace ID] [--thread REF] [--dry-run] [--force] [--json]
   brain consolidate [--dry-run] [--json]
   brain core [--section S] [--json]
@@ -1503,6 +1564,9 @@ switch (command) {
     break;
   case "consolidate":
     cmdConsolidate();
+    break;
+  case "engram":
+    cmdEngram();
     break;
   case "core":
     cmdCore();

@@ -230,7 +230,7 @@ export function getEngram(db: BrainDb, id: string): (EngramRow & { evidence: str
 
 export function listEngrams(
   db: BrainDb,
-  options: { threadId?: string | null; status?: string; limit?: number } = {},
+  options: { threadId?: string | null; status?: string; kind?: string; origin?: string; limit?: number } = {},
 ): EngramRow[] {
   const conditions: string[] = [];
   const params: Array<string | number> = [];
@@ -242,11 +242,54 @@ export function listEngrams(
     conditions.push("status = ?");
     params.push(options.status);
   }
+  if (options.kind) {
+    conditions.push("kind = ?");
+    params.push(options.kind);
+  }
+  if (options.origin) {
+    conditions.push("origin = ?");
+    params.push(options.origin);
+  }
   const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
   params.push(options.limit ?? 20);
   return db
     .prepare(`SELECT * FROM engram ${where} ORDER BY created_at DESC LIMIT ?`)
     .all(...params) as EngramRow[];
+}
+
+export function findEngram(db: BrainDb, ref: string): (EngramRow & { evidence: string[] }) | null {
+  const exact = getEngram(db, ref);
+  if (exact) return exact;
+  const matches = db
+    .prepare("SELECT id FROM engram WHERE id LIKE ? ORDER BY created_at DESC LIMIT 2")
+    .all(`${ref}%`) as Array<{ id: string }>;
+  return matches.length === 1 ? getEngram(db, matches[0].id) : null;
+}
+
+export function setEngramStatus(
+  db: BrainDb,
+  ref: string,
+  status: string,
+  vault?: Vault | null,
+  supersededBy: string | null = null,
+): EngramRow {
+  const engram = findEngram(db, ref);
+  if (!engram) throw new Error(`unknown engram: ${ref}`);
+  if (supersededBy) {
+    const target = getEngram(db, supersededBy);
+    if (!target) throw new Error(`unknown superseding engram: ${supersededBy}`);
+    if (target.id === engram.id) throw new Error("an engram cannot supersede itself");
+  }
+  const updated = { ...engram, status, superseded_by: supersededBy, updated_at: Date.now() };
+  if (vault) writeEngramVault(vault, updated, engram.evidence);
+  db.prepare("UPDATE engram SET status = ?, superseded_by = ?, updated_at = ? WHERE id = ?").run(
+    status,
+    supersededBy,
+    updated.updated_at,
+    engram.id,
+  );
+  const { evidence: _evidence, ...row } = updated;
+  return row;
 }
 
 export interface CoreInput {
