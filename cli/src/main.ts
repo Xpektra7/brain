@@ -12,6 +12,7 @@ import {
   brainHome,
   buildBriefing,
   commitVault,
+  consolidateDedupe,
   createDecision,
   createThread,
   dbPath,
@@ -1301,6 +1302,32 @@ async function cmdStatus(): Promise<void> {
   console.log(`spool       ${health.spool?.replayed ?? 0} replayed, ${health.spool?.errors?.length ?? 0} errors`);
 }
 
+function cmdConsolidate(): void {
+  const dryRun = has("dry-run");
+  const db = dryRun ? openRead() : openBrain();
+  try {
+    const vault = dryRun ? openVault(brainHome()) : initVault(brainHome());
+    const report = consolidateDedupe(db, vault, { dryRun });
+    if (jsonOut(report)) return;
+    console.log(`run         ${report.runId ?? "(dry run)"}`);
+    console.log(`engrams     ${report.engrams} active`);
+    console.log(`groups      ${report.groups} duplicate claim group(s)`);
+    console.log(`merged      ${report.merged} group(s), ${report.retired} engram(s) superseded`);
+    console.log(`evidence    ${report.evidenceMoved} link(s) moved`);
+    console.log(`errors      ${report.errors}`);
+    if (report.dryRun) console.log("dry run     nothing written");
+    if (report.samples.length > 0) {
+      console.log("samples");
+      for (const sample of report.samples) {
+        console.log(`  ${sample.canonical} <- ${sample.merged.join(", ")}`);
+        console.log(`    ${sample.claim}`);
+      }
+    }
+  } finally {
+    db.close();
+  }
+}
+
 async function cmdExtract(): Promise<void> {
   const rules = has("rules");
   const llm = has("llm");
@@ -1388,6 +1415,7 @@ usage:
 
   brain add <claim> [--kind K] [--thread REF] [--confidence N] [--evidence TRACE]... [--json]
   brain extract --rules|--llm [--limit N] [--batch N] [--model M] [--trace ID] [--thread REF] [--dry-run] [--force] [--json]
+  brain consolidate [--dry-run] [--json]
   brain core [--section S] [--json]
   brain core add <content> --section S [--label NAME] [--pinned] [--json]
   brain core promote <engram-id> [--section S] [--label NAME] [--pinned] [--json]
@@ -1462,6 +1490,9 @@ switch (command) {
     break;
   case "extract":
     await cmdExtract();
+    break;
+  case "consolidate":
+    cmdConsolidate();
     break;
   case "core":
     cmdCore();

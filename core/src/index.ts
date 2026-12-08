@@ -113,6 +113,12 @@ export {
   type LlmQuestion,
 } from "./extract-llm.js";
 export {
+  consolidateDedupe,
+  type ConsolidateOptions,
+  type ConsolidateReport,
+  type MergeGroup,
+} from "./consolidate.js";
+export {
   answerQuestion,
   findQuestion,
   listQuestions,

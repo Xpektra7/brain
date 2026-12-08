@@ -278,3 +278,20 @@ to the vault first, then indexed, so `brain reindex --check` stays in sync.
 This is the explicit step in the ladder `trace → engram → core`: a core entry is never
 detached from the evidence that justified it. Automatic promotion of identity predicates
 and demotion when an engram is retracted are still open.
+
+## Dedupe consolidation (2026-12-08)
+
+`brain consolidate [--dry-run] [--json]` merges active engrams whose claims are identical
+after whitespace/case normalization but that were stored under different predicates. The
+canonical engram is the highest-confidence, then oldest, then lowest-id one; the others are
+marked `status = 'superseded'` with `superseded_by` pointing at the canonical row, and their
+evidence links are copied onto the canonical row. Both vault files are rewritten before the
+index so a crash leaves the vault ahead and `brain reindex` repairs it. Each applied run
+records a `consolidation_run` row with input, proposal, applied, retired, and error counts.
+`--dry-run` lists the groups and writes nothing.
+
+Verified on scratch data: two identical claims with different predicates merged into one,
+evidence from both traces ended on the canonical engram, drift stayed `in sync`, reindex
+reproduced the merged state, and a second run found no groups. On the live corpus at the
+time of writing there were 0 exact-claim groups, because the LLM varies its wording; fuzzy
+merging and predicate canonicalization are intentionally not done without review.
