@@ -112,6 +112,12 @@ export {
   type LlmFact,
   type LlmQuestion,
 } from "./extract-llm.js";
+export {
+  answerQuestion,
+  findQuestion,
+  listQuestions,
+  type QuestionRow,
+} from "./questions.js";
 export { searchEngrams, searchMemory, type MemoryHit, type SearchKind } from "./search.js";
 export {
   activeSpoolPath,

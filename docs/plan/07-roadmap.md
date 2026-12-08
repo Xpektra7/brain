@@ -51,8 +51,9 @@ write path, `brain reindex`, `brain sync`, the single-writer `braind` daemon wit
 crash-safe spool, `start`/`stop`/`status`, the `reindex --check` drift canary, and rule/LLM
 extraction (`brain extract --rules|--llm`) are live and verified on scratch data. The
 OpenCode plugin spike is still open and remains deferred until it can run in a sandbox.
-Entity creation, contradiction review, decisions/threads from extraction, and consolidation
-are still open.
+Entity creation, promoting a question answer into memory, decisions/threads from extraction,
+and consolidation are still open. Question review itself is live via `brain question
+list|answer`.
 
 Exit criteria:
 

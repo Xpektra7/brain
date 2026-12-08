@@ -25,6 +25,8 @@ import {
   linkThread,
   listCoreEntries,
   listDecisions,
+  listQuestions,
+  answerQuestion,
   listEngrams,
   listThreads,
   openBrain,
@@ -841,6 +843,50 @@ function cmdDecision(): void {
   }
 }
 
+function cmdQuestion(): void {
+  const sub = positionals()[0] ?? "list";
+  const db = sub === "answer" ? openBrain() : openRead();
+  try {
+    if (sub === "list") {
+      const rows = listQuestions(db, {
+        status: flag("status"),
+        limit: flag("limit") ? Number(flag("limit")) : 20,
+      });
+      if (jsonOut(rows)) return;
+      if (rows.length === 0) {
+        console.log("no questions");
+        return;
+      }
+      for (const row of rows) {
+        console.log(`${row.id}  [${row.type}] ${row.status}`);
+        console.log(`  ${row.question}`);
+        if (row.options) console.log(`  options: ${row.options}`);
+        if (row.answer) console.log(`  answer:  ${row.answer}`);
+      }
+      return;
+    }
+
+    if (sub === "answer") {
+      const ref = positionals()[1];
+      const text = positionals().slice(2).join(" ");
+      if (!ref || !text) {
+        console.error("usage: brain question answer <id> <text>");
+        process.exit(1);
+      }
+      const row = answerQuestion(db, ref, text);
+      if (jsonOut(row)) return;
+      console.log(`${row.id} answered`);
+      return;
+    }
+
+    console.error("usage: brain question list [--status open|answered|all] [--limit N] [--json]");
+    console.error("       brain question answer <id> <text> [--json]");
+    process.exit(1);
+  } finally {
+    db.close();
+  }
+}
+
 function cmdBrief(): void {
   const db = openRead();
   try {
@@ -1312,6 +1358,8 @@ usage:
   brain decision list [--thread REF] [--status S] [--json]
   brain decision reverse <id> [--by REPLACEMENT]
   brain brief [--thread REF] [--limit N] [--json]
+  brain question list [--status open|answered|all] [--limit N] [--json]
+  brain question answer <id> <text> [--json]
   brain reindex [--check] [--force] [--json]
   brain sync [--message TEXT] [--json]
 
@@ -1384,6 +1432,9 @@ switch (command) {
     break;
   case "brief":
     cmdBrief();
+    break;
+  case "question":
+    cmdQuestion();
     break;
   case "reindex":
     cmdReindex();

@@ -250,3 +250,16 @@ rejected. A long trace initially overflowed a 1,200-token response and failed JS
 raising the response cap to 2,500 tokens fixed it. Reindex after extraction reported zero
 drift. Not implemented yet: LLM-proposed decisions and thread updates, entity resolution,
 temporal validity for changed facts, and a review UI for low-confidence extractions.
+
+## Question review (2026-12-08)
+
+Open questions produced by extraction are reviewable from the CLI:
+
+- `brain question list [--status open|answered|all] [--limit N] [--json]`
+- `brain question answer <id|prefix> <text> [--json]`
+
+Answers are stored on the question row (`status = 'answered'`, `answer`, `answered_at`).
+The command refuses to answer an already-answered question and refuses an empty answer.
+`brain brief` continues to show the open-question count and the questions themselves.
+The answer is currently recorded only on the question; promoting an answer into a core
+identity entry or a resolved engram is a later step.
