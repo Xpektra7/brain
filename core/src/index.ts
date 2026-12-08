@@ -86,7 +86,18 @@ export {
   type VaultScalar,
   type VaultValue,
 } from "./vault.js";
-export { reindexFromVault, type ReindexReport } from "./reindex.js";
+export {
+  readVaultRecords,
+  reindexFromVault,
+  vaultDrift,
+  type CoreRecord,
+  type DecisionRecord,
+  type DriftReport,
+  type EngramRecord,
+  type ReindexReport,
+  type ThreadRecord,
+  type VaultRecords,
+} from "./reindex.js";
 export { searchEngrams, searchMemory, type MemoryHit, type SearchKind } from "./search.js";
 export {
   activeSpoolPath,

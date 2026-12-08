@@ -47,10 +47,10 @@ Deliverables:
 
 Status (2026-12-08): schema v6, the manual engram/thread/decision commands, engram FTS,
 `brain brief` with dependency traversal, `brain search`/`read`/`context`, the vault-canonical
-write path, `brain reindex`, `brain sync`, and the single-writer `braind` daemon with a
-crash-safe spool and `start`/`stop`/`status` are live and verified. The OpenCode plugin spike
-and `reindex` drift comparison beyond exact row replay are still open. The plugin spike
-remains deferred until it can run in a sandbox.
+write path, `brain reindex`, `brain sync`, the single-writer `braind` daemon with a
+crash-safe spool, `start`/`stop`/`status`, and the `reindex --check` drift canary are live
+and verified. The OpenCode plugin spike is still open and remains deferred until it can run
+in a sandbox.
 
 Exit criteria:
 

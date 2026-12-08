@@ -173,6 +173,12 @@ refuses to erase a non-empty curated index when the vault has no curated records
 maintained by the existing engram triggers. `brain sync` commits the vault; `doctor` reports
 whether the vault is clean.
 
+`brain reindex --check` and `doctor` now compare the vault and the index without writing:
+record presence in both directions, carried fields per record, thread/core links, engram
+evidence, decision alternatives, and missing evidence traces. It exits nonzero on drift.
+This is the drift canary for the curated layer: `reindex` repairs, `--check` proves the
+repair. It does not compare derived fields such as link `as_of` or evidence span offsets.
+
 Verified on a scratch brain: two threads, two engrams, one decision, one core entry, a thread
 link, and a core link produced the expected markdown files; `reindex` reproduced every
 curated row exactly and left trace and FTS untouched. Editing a thread title in the vault and

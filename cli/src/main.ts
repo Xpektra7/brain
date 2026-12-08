@@ -35,6 +35,7 @@ import {
   threadContext,
   traceIntegrity,
   updateThread,
+  vaultDrift,
   vaultPath,
   type ThreadRow,
 } from "brain-core";
@@ -473,12 +474,21 @@ function cmdDoctor(): void {
       stdout: "pipe",
       stderr: "pipe",
     });
-    if (status.exitCode !== 0) return { root, dirty: -1 };
-    const dirty = status.stdout
-      .toString()
-      .split("\n")
-      .filter((line) => line.trim().length > 0).length;
-    return { root, dirty };
+    const dirty =
+      status.exitCode !== 0
+        ? -1
+        : status.stdout
+            .toString()
+            .split("\n")
+            .filter((line) => line.trim().length > 0).length;
+    let drift: ReturnType<typeof vaultDrift> | null = null;
+    let driftError: string | null = null;
+    try {
+      drift = vaultDrift(db, openVault(brainHome()));
+    } catch (error) {
+      driftError = error instanceof Error ? error.message : String(error);
+    }
+    return { root, dirty, drift, driftError };
   })();
   db.close();
 
@@ -495,6 +505,16 @@ function cmdDoctor(): void {
   if (integrity.quickCheck !== "ok") warnings.push(`sqlite check: ${integrity.quickCheck}`);
   if (vault?.dirty === -1) warnings.push("vault git status failed");
   if (vault && vault.dirty > 0) warnings.push(`vault has ${vault.dirty} uncommitted change(s)`);
+  if (vault?.driftError) warnings.push(`vault drift check failed: ${vault.driftError}`);
+  if (vault?.drift && !vault.drift.inSync) {
+    const drift = vault.drift;
+    const issues =
+      drift.missingInIndex.length +
+      drift.missingInVault.length +
+      drift.mismatched.length +
+      drift.missingEvidence.length;
+    warnings.push(`vault and index differ in ${issues} place(s); run brain reindex --check`);
+  }
   if (report.lastAt && Date.now() - report.lastAt > 7 * 24 * 3600 * 1000) {
     warnings.push(`last trace is ${when(report.lastAt)}`);
   }
@@ -519,6 +539,11 @@ function cmdDoctor(): void {
   }
   if (vault) {
     console.log(`vault       ${vault.dirty === 0 ? "clean" : vault.dirty < 0 ? "unreadable" : `${vault.dirty} uncommitted`}`);
+    if (vault.driftError) {
+      console.log("vault sync  check failed");
+    } else if (vault.drift) {
+      console.log(`vault sync  ${vault.drift.inSync ? "in sync" : "drift detected"}`);
+    }
   }
   console.log(`warnings    ${warnings.length === 0 ? "none" : warnings.join("; ")}`);
 }
@@ -880,9 +905,18 @@ function cmdBrief(): void {
 }
 
 function cmdReindex(): void {
-  const db = openBrain();
+  const check = has("check");
+  const db = check ? openRead() : openBrain();
   try {
-    const vault = initVault(brainHome());
+    const vault = check ? openVault(brainHome()) : initVault(brainHome());
+    if (check) {
+      const drift = vaultDrift(db, vault);
+      if (jsonOut(drift)) return;
+      console.log(`vault       ${vault.root}`);
+      printDrift(drift);
+      if (!drift.inSync) process.exitCode = 1;
+      return;
+    }
     const report = reindexFromVault(db, openVault(), { force: has("force") });
     if (jsonOut(report)) return;
     console.log(`vault       ${vault.root}`);
@@ -895,6 +929,29 @@ function cmdReindex(): void {
   } finally {
     db.close();
   }
+}
+
+function printDrift(drift: ReturnType<typeof vaultDrift>): void {
+  console.log(`files       ${drift.files}`);
+  console.log(
+    `vault       ${drift.vault.threads} threads, ${drift.vault.engrams} engrams, ${drift.vault.decisions} decisions, ${drift.vault.core} core`,
+  );
+  console.log(
+    `index       ${drift.index.threads} threads, ${drift.index.engrams} engrams, ${drift.index.decisions} decisions, ${drift.index.core} core`,
+  );
+  console.log(`drift       ${drift.inSync ? "none" : "detected"}`);
+  for (const id of drift.missingInIndex.slice(0, 10)) console.log(`  missing in index  ${id}`);
+  for (const id of drift.missingInVault.slice(0, 10)) console.log(`  missing in vault  ${id}`);
+  for (const row of drift.mismatched.slice(0, 10)) {
+    console.log(`  mismatched        ${row.kind}:${row.id} (${row.fields.join(", ")})`);
+  }
+  for (const row of drift.missingEvidence.slice(0, 10)) console.log(`  missing evidence  ${row}`);
+  const hidden =
+    Math.max(0, drift.missingInIndex.length - 10) +
+    Math.max(0, drift.missingInVault.length - 10) +
+    Math.max(0, drift.mismatched.length - 10) +
+    Math.max(0, drift.missingEvidence.length - 10);
+  if (hidden > 0) console.log(`  …${hidden} more`);
 }
 
 function cmdSync(): void {
@@ -1182,7 +1239,7 @@ usage:
   brain decision list [--thread REF] [--status S] [--json]
   brain decision reverse <id> [--by REPLACEMENT]
   brain brief [--thread REF] [--limit N] [--json]
-  brain reindex [--force] [--json]
+  brain reindex [--check] [--force] [--json]
   brain sync [--message TEXT] [--json]
 
 environment:

@@ -7,7 +7,7 @@ import { initVault, listMarkdown, openVault, readMarkdown, writeMarkdown } from 
 import { addCoreEntry, addCoreLink, addEngram } from "./memory.js";
 import { createThread, findThread, linkThread } from "./threads.js";
 import { createDecision } from "./decisions.js";
-import { reindexFromVault } from "./reindex.js";
+import { reindexFromVault, vaultDrift } from "./reindex.js";
 
 function curatedDigest(db: ReturnType<typeof openBrain>): string {
   const tables: Array<[string, string, string]> = [
@@ -173,6 +173,49 @@ test("reindex refuses evidence that points at a missing trace", () => {
     const before = curatedDigest(db);
     expect(() => reindexFromVault(db, vault)).toThrow("missing trace");
     expect(curatedDigest(db)).toBe(before);
+    db.close();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("drift reports an in-sync vault and catches each kind of divergence", () => {
+  const home = mkdtempSync("/tmp/opencode/brain-vault-drift-");
+  try {
+    const seeded = seed(home);
+    const vault = openVault(home);
+    const db = openBrain(home);
+    expect(vaultDrift(db, vault).inSync).toBe(true);
+
+    const threadPath = join(vault.root, `threads/${seeded.alpha.slug}.md`);
+    writeFileSync(threadPath, readFileSync(threadPath, "utf8").replace("title: 'Alpha'", "title: 'Alpha drifted'"));
+    let drift = vaultDrift(db, vault);
+    expect(drift.inSync).toBe(false);
+    expect(drift.mismatched).toEqual([{ kind: "thread", id: seeded.alpha.id, fields: ["title"] }]);
+
+    reindexFromVault(db, vault);
+    expect(vaultDrift(db, vault).inSync).toBe(true);
+
+    db.prepare("DELETE FROM engram_evidence WHERE engram_id = ?").run(seeded.engram.id);
+    drift = vaultDrift(db, vault);
+    expect(drift.mismatched).toEqual([{ kind: "engram", id: seeded.engram.id, fields: ["evidence"] }]);
+
+    db.prepare("DELETE FROM engram WHERE id = ?").run(seeded.engram.id);
+    drift = vaultDrift(db, vault);
+    expect(drift.missingInIndex).toContain(`engram:${seeded.engram.id}`);
+
+    db.prepare(
+      "INSERT INTO thread (id, slug, title, status, origin, confirmed, opened_at, last_touched_at) VALUES (?, ?, ?, 'active', 'user', 1, 1, 1)",
+    ).run("thr_extra", "extra", "Index only");
+    drift = vaultDrift(db, vault);
+    expect(drift.missingInVault).toContain("thread:thr_extra");
+
+    const writer = new Database(join(home, "index.db"));
+    writer.exec("PRAGMA foreign_keys = OFF");
+    writer.prepare("DELETE FROM trace WHERE id = ?").run(seeded.engram.evidence[0]);
+    writer.close();
+    drift = vaultDrift(db, vault);
+    expect(drift.missingEvidence).toContain(`${seeded.engram.id} -> ${seeded.engram.evidence[0]}`);
     db.close();
   } finally {
     rmSync(home, { recursive: true, force: true });
