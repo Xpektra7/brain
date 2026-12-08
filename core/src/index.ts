@@ -88,3 +88,13 @@ export {
 } from "./vault.js";
 export { reindexFromVault, type ReindexReport } from "./reindex.js";
 export { searchEngrams, searchMemory, type MemoryHit, type SearchKind } from "./search.js";
+export {
+  activeSpoolPath,
+  appendSpool,
+  finalizeSpool,
+  replaySpool,
+  spoolDir,
+  spoolFiles,
+  type ReplayResult,
+  type SpoolRecord,
+} from "./spool.js";

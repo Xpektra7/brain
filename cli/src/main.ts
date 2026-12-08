@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-import { existsSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -173,6 +174,51 @@ function openRead() {
   return openBrain(brainHome(), { readonly: true });
 }
 
+function socketPath(): string {
+  return join(brainHome(), "braind.sock");
+}
+
+async function daemonFetch(path: string, init: RequestInit = {}): Promise<Response | null> {
+  try {
+    return await fetch(`http://localhost${path}`, { ...init, unix: socketPath() } as RequestInit & {
+      unix: string;
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function daemonHealth(): Promise<Record<string, any> | null> {
+  const response = await daemonFetch("/v1/health");
+  if (!response || !response.ok) return null;
+  try {
+    return (await response.json()) as Record<string, any>;
+  } catch {
+    return null;
+  }
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function cleanupDaemonFiles(): void {
+  for (const name of ["braind.sock", "braind.pid", "braind.lock"]) {
+    const path = join(brainHome(), name);
+    if (!existsSync(path)) continue;
+    try {
+      unlinkSync(path);
+    } catch {
+      // Best effort.
+    }
+  }
+}
+
 function cmdInit(): void {
   const home = brainHome();
   const db = openBrain(home);
@@ -194,7 +240,7 @@ function countsByKind(db: ReturnType<typeof openBrain>): Record<string, number> 
   return Object.fromEntries(rows.map((row) => [row.kind, row.c]));
 }
 
-function cmdImport(ingest: boolean): void {
+async function cmdImport(ingest: boolean): Promise<void> {
   const source = flag("db") ?? defaultSource();
   if (!existsSync(source)) {
     console.error(`source not found: ${source}`);
@@ -207,27 +253,71 @@ function cmdImport(ingest: boolean): void {
 
   const attachments = flag("attachments") ?? "safe";
   if (!["none", "safe", "all"].includes(attachments)) throw new Error("invalid attachments mode");
-  const db = dryRun ? openRead() : openBrain();
-  const before = countsByKind(db);
-  const options = {
-    sourcePath: source,
-    sourceKey,
-    limit,
-    dryRun,
-    includeLegacy,
-    attachments: attachments as "none" | "safe" | "all",
-    allowRoots: allowRoots(),
-  };
-  const report = ingest ? ingestOpencode(db, options) : importOpencode(db, options);
-  const after = dryRun ? before : countsByKind(db);
-  db.close();
+  const roots = allowRoots();
 
-  const added = (kind: string) => (after[kind] ?? 0) - (before[kind] ?? 0);
-  const addedConversations = added("conversation");
-  const addedTools = added("tool");
-  const addedSystem = added("system");
-  const addedAttachments = added("attachment");
-  const addedTotal = addedConversations + addedTools + addedSystem + addedAttachments;
+  let report: Record<string, any>;
+  let addedConversations = 0;
+  let addedTools = 0;
+  let addedSystem = 0;
+  let addedAttachments = 0;
+  let addedTotal = 0;
+  let viaDaemon = false;
+
+  if (ingest && !dryRun) {
+    const health = await daemonHealth();
+    if (health) {
+      const response = await daemonFetch("/v1/ingest", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          sourcePath: source,
+          sourceKey,
+          includeLegacy,
+          attachments,
+          allowRoots: roots,
+          limit,
+        }),
+      });
+      if (!response || !response.ok) {
+        throw new Error(`daemon ingest failed: ${response ? await response.text() : "no response"}`);
+      }
+      report = (await response.json()) as Record<string, any>;
+      addedConversations = Number(report.addedConversations ?? 0);
+      addedTools = Number(report.addedTools ?? 0);
+      addedSystem = Number(report.addedSystem ?? 0);
+      addedAttachments = Number(report.addedAttachments ?? 0);
+      addedTotal = Number(report.addedTotal ?? 0);
+      viaDaemon = true;
+    }
+  }
+
+  if (!viaDaemon) {
+    const db = dryRun ? openRead() : openBrain();
+    const before = countsByKind(db);
+    const options = {
+      sourcePath: source,
+      sourceKey,
+      limit,
+      dryRun,
+      includeLegacy,
+      attachments: attachments as "none" | "safe" | "all",
+      allowRoots: roots,
+    };
+    report = (ingest ? ingestOpencode(db, options) : importOpencode(db, options)) as unknown as Record<
+      string,
+      any
+    >;
+    const after = dryRun ? before : countsByKind(db);
+    db.close();
+
+    const added = (kind: string) => (after[kind] ?? 0) - (before[kind] ?? 0);
+    addedConversations = added("conversation");
+    addedTools = added("tool");
+    addedSystem = added("system");
+    addedAttachments = added("attachment");
+    addedTotal = addedConversations + addedTools + addedSystem + addedAttachments;
+  }
+
   const watermarkBefore = "watermarkBefore" in report ? report.watermarkBefore : undefined;
   const watermarkAfter = "watermarkAfter" in report ? report.watermarkAfter : report.watermark;
 
@@ -242,6 +332,7 @@ function cmdImport(ingest: boolean): void {
           addedAttachments,
           addedTotal,
           dryRun,
+          viaDaemon,
         },
         null,
         2,
@@ -250,7 +341,7 @@ function cmdImport(ingest: boolean): void {
     return;
   }
 
-  console.log(`source      ${source} (read-only, key ${sourceKey})`);
+  console.log(`source      ${source} (read-only, key ${sourceKey})${viaDaemon ? " via daemon" : ""}`);
   console.log(`sessions    ${report.sessions}${report.since > 0 ? ` changed since ${when(report.since)}` : ""}`);
   console.log(`raw rows    ${report.rawSeen} seen, ${report.rawInserted} new versions, ${report.rawEncoded} encoded values`);
   if (report.attachments) {
@@ -973,11 +1064,103 @@ function cmdContext(): void {
   }
 }
 
+async function cmdStart(): Promise<void> {
+  const running = await daemonHealth();
+  if (running) {
+    console.log(`braind already running (pid ${running.pid})`);
+    return;
+  }
+  requireDatabase();
+  const db = openBrain();
+  db.close();
+
+  const logs = join(brainHome(), "logs");
+  mkdirSync(logs, { recursive: true });
+  const logFd = openSync(join(logs, "braind.log"), "a", 0o600);
+  const child = spawn(process.execPath, [join(import.meta.dir, "braind.ts")], {
+    detached: true,
+    stdio: ["ignore", logFd, logFd],
+    env: { ...process.env, BRAIN_HOME: brainHome() },
+  });
+  child.unref();
+
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    await Bun.sleep(100);
+    const health = await daemonHealth();
+    if (health) {
+      if (has("json")) {
+        console.log(JSON.stringify(health, null, 2));
+      } else {
+        console.log(`braind started (pid ${health.pid})`);
+        console.log(`socket      ${socketPath()}`);
+        console.log(`schema      v${health.schema}`);
+        console.log(`spool       ${health.spool?.replayed ?? 0} replayed, ${health.spool?.errors?.length ?? 0} errors`);
+      }
+      return;
+    }
+  }
+  throw new Error(`daemon did not start; see ${join(logs, "braind.log")}`);
+}
+
+async function cmdStop(): Promise<void> {
+  const health = await daemonHealth();
+  if (!health) {
+    const pidPath = join(brainHome(), "braind.pid");
+    if (existsSync(pidPath)) {
+      const pid = Number(readFileSync(pidPath, "utf8").trim());
+      if (Number.isFinite(pid) && pidAlive(pid)) {
+        console.error(`socket is unresponsive but pid ${pid} is alive; refusing to clean up`);
+        process.exit(1);
+      }
+    }
+    cleanupDaemonFiles();
+    console.log("braind is not running");
+    return;
+  }
+  const response = await daemonFetch("/v1/shutdown", { method: "POST" });
+  if (!response || !response.ok) throw new Error("daemon refused shutdown");
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    await Bun.sleep(100);
+    if (!(await daemonHealth())) {
+      console.log(`braind stopped (pid ${health.pid})`);
+      return;
+    }
+  }
+  throw new Error(`daemon pid ${health.pid} did not stop`);
+}
+
+async function cmdStatus(): Promise<void> {
+  const health = await daemonHealth();
+  if (!health) {
+    if (has("json")) {
+      console.log(JSON.stringify({ running: false }, null, 2));
+    } else {
+      console.log("braind is not running");
+    }
+    return;
+  }
+  if (has("json")) {
+    console.log(JSON.stringify({ running: true, ...health }, null, 2));
+    return;
+  }
+  console.log(`braind      running (pid ${health.pid})`);
+  console.log(`socket      ${socketPath()}`);
+  console.log(`schema      v${health.schema}`);
+  console.log(`uptime      ${(health.uptimeMs / 1000).toFixed(1)}s`);
+  console.log(`traces      ${health.counts?.traces ?? "?"}`);
+  console.log(`fts rows    ${health.counts?.fts ?? "?"}`);
+  console.log(`pending     ${health.counts?.pending ?? "?"}`);
+  console.log(`spool       ${health.spool?.replayed ?? 0} replayed, ${health.spool?.errors?.length ?? 0} errors`);
+}
+
 function cmdHelp(): void {
   console.log(`brain — local-first agent memory
 
 usage:
   brain init
+  brain start [--json]
+  brain stop
+  brain status [--json]
   brain import opencode [--db PATH] [--source-id KEY] [--limit N] [--dry-run] [--no-legacy] [--attachments none|safe|all] [--allow-root PATH]... [--json]
   brain ingest opencode [--db PATH] [--source-id KEY] [--dry-run] [--no-legacy] [--attachments none|safe|all] [--allow-root PATH]... [--json]
   brain stats [--json]
@@ -1013,19 +1196,28 @@ switch (command) {
   case "init":
     cmdInit();
     break;
+  case "start":
+    await cmdStart();
+    break;
+  case "stop":
+    await cmdStop();
+    break;
+  case "status":
+    await cmdStatus();
+    break;
   case "import":
     if (positionals()[0] !== "opencode") {
       console.error("usage: brain import opencode [--db PATH]");
       process.exit(1);
     }
-    cmdImport(false);
+    await cmdImport(false);
     break;
   case "ingest":
     if (positionals()[0] !== "opencode") {
       console.error("usage: brain ingest opencode [--db PATH]");
       process.exit(1);
     }
-    cmdImport(true);
+    await cmdImport(true);
     break;
   case "stats":
     cmdStats();

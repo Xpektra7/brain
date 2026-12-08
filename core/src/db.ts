@@ -55,7 +55,7 @@ export function migrate(db: BrainDb): void {
 }
 
 export function openBrain(home = brainHome(), opts: OpenOptions = {}): BrainDb {
-  if (!opts.readonly) mkdirSync(home, { recursive: true });
+  if (!opts.readonly) mkdirSync(home, { recursive: true, mode: 0o700 });
   const file = dbPath(home);
 
   if (opts.readonly && !existsSync(file)) {

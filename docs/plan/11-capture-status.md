@@ -32,8 +32,9 @@ The original OpenCode database and the existing brain backups must be preserved.
 - A successful database integrity check or equal row counts cannot prove content fidelity.
 - A backup and restore of all acknowledged writes, including spool and curated vault
   recovery, has not been implemented or tested. Daily exports are not a restore mechanism.
-- The current importer runs directly against SQLite; the planned daemon, spool, vault,
-  extraction, and automatic capture do not yet exist.
+- The current importer still runs directly against SQLite when the daemon is off. The daemon,
+  crash-safe spool, and vault now exist; extraction, automatic capture, consolidation, and
+  entity resolution do not.
 
 ## Work in progress
 
@@ -137,8 +138,8 @@ The manual commands are deliberately small and explicit:
   prints the full record. `brain context` renders a compact, character-budgeted briefing block
   for injection.
 
-This slice is manual only. There is no daemon, spool, extraction, automatic consolidation,
-entity resolution, or OpenCode plugin yet. `engram.tier` does not exist; core membership is
+This slice is manual only. There is no extraction, automatic consolidation, entity
+resolution, or OpenCode plugin yet. `engram.tier` does not exist; core membership is
 `core_entry` plus `core_link`. Same-name identity ambiguity must still be asked, not guessed.
 Automatic extraction must not create engrams without evidence or with unresolved pronouns.
 
@@ -179,3 +180,29 @@ running `reindex` changed the index to match the file. An empty vault over index
 refused, and a vault pointing at a deleted trace rolled back with no curated changes. The
 live brain's vault was created and committed; its curated tables were empty, so the first
 reindex was a no-op.
+
+## Daemon and crash-safe spool (2026-12-08)
+
+`braind` is a single-writer daemon on a Unix socket at `~/.brain/braind.sock` (mode 0600,
+inside a 0700 home). `brain start` spawns it detached with logs in `~/.brain/logs/braind.log`,
+`brain stop` asks it to shut down over the socket, and `brain status` prints pid, schema,
+uptime, trace/FTS/pending counts, and spool results. A `braind.lock` file plus a liveness check
+prevents a second daemon; a stale lock is replaced only when its pid is dead. A clean shutdown
+finalizes the active spool file, so acknowledged writes are not replayed.
+
+Capture order is: validate, append the record to the spool with `fsync`, apply it to SQLite,
+then acknowledge with the trace id. A crash after the spool fsync and before the index write
+leaves the record for replay on the next start; a crash before the spool fsync acknowledges
+nothing. Replay is idempotent because trace ids are deterministic. A line that fails to apply
+keeps its whole file for a later retry and is reported, rather than being dropped silently.
+`/v1/capture`, `/v1/health`, `/v1/ingest`, and `/v1/shutdown` are the only routes. When the
+daemon is running, `brain ingest opencode` forwards to it; when it is not, ingest opens the
+database directly, so the CLI keeps working without the daemon.
+
+Verified with a kill-9 drill: a capture was acknowledged and visible; the daemon was killed
+with SIGKILL; a record written only to the spool replayed on restart; acknowledged and
+spooled traces both survived with no duplicates; a clean stop left nothing to replay; and
+every spool file ended as `.replayed` or `.done`. A 400-session ingest through the daemon
+added 2,000 raw rows and 400 traces in about 2 s; a repeat added zero in 1 ms; a direct ingest
+after stopping the daemon also added zero. The live brain started and stopped cleanly at
+schema v6 with 12,419 traces.
