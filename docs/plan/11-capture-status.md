@@ -90,3 +90,18 @@ ingest after migration seeds the watermark. If the watermark write is interrupte
 ingest re-scans a superset, so the failure mode is duplicate scanning, not loss. A session that
 changes without bumping `time_updated` would be missed; OpenCode updates that field after
 message writes, so the projection stays current.
+
+## Recovery drill A6 (2026-12-08)
+
+A synthetic 400-session corpus (2,000 raw rows, 400 traces) imported in about 1.8 s. Seven
+process kills from 50 ms to 1.7 s covered the raw transaction and the raw-committed /
+pre-projection window. Every surviving database passed `quick_check`, `raw_record` was either
+0 or 2,000 rows, `trace` was either 0 or 400, and FTS matched `trace`. Every retry converged
+to 2,000 raw rows and 400 traces, and a second retry added zero raw versions and zero traces.
+
+Restore drill: copies of the v4 and v2 backups were migrated to v5. Trace content digests
+(`id`, text, timestamps, kind, content hash) were identical before and after migration. The
+v4 copy retained 12,252 traces and 36,328 raw rows; the v2 copy retained 11,917 traces and
+0 raw rows. Both passed `quick_check` and wrote an automatic pre-migration backup. The kill
+window did not land exactly between the projection commit and the watermark write; that write
+is ordered after the projection, and a missed watermark only causes the next ingest to rescan.
