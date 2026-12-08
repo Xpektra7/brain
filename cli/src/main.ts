@@ -84,6 +84,7 @@ const VALUE_FLAGS = new Set([
   "budget",
   "model",
   "batch",
+  "ingest-every",
 ]);
 
 function positionals(): string[] {
@@ -1229,7 +1230,11 @@ async function cmdStart(): Promise<void> {
   const child = spawn(process.execPath, [join(import.meta.dir, "braind.ts")], {
     detached: true,
     stdio: ["ignore", logFd, logFd],
-    env: { ...process.env, BRAIN_HOME: brainHome() },
+    env: {
+      ...process.env,
+      BRAIN_HOME: brainHome(),
+      ...(flag("ingest-every") ? { BRAIN_INGEST_EVERY_SECONDS: flag("ingest-every")! } : {}),
+    },
   });
   child.unref();
 
@@ -1300,6 +1305,11 @@ async function cmdStatus(): Promise<void> {
   console.log(`fts rows    ${health.counts?.fts ?? "?"}`);
   console.log(`pending     ${health.counts?.pending ?? "?"}`);
   console.log(`spool       ${health.spool?.replayed ?? 0} replayed, ${health.spool?.errors?.length ?? 0} errors`);
+  if (health.ingest?.everySeconds > 0) {
+    const last = health.ingest.lastAt ? `${health.ingest.lastAdded ?? 0} added at ${when(health.ingest.lastAt)}` : "not yet";
+    console.log(`ingest      every ${health.ingest.everySeconds}s · ${last}`);
+    if (health.ingest.lastError) console.log(`            last error: ${health.ingest.lastError}`);
+  }
 }
 
 function cmdConsolidate(): void {
@@ -1401,7 +1411,7 @@ function cmdHelp(): void {
 
 usage:
   brain init
-  brain start [--json]
+  brain start [--ingest-every SECONDS] [--json]
   brain stop
   brain status [--json]
   brain import opencode [--db PATH] [--source-id KEY] [--limit N] [--dry-run] [--no-legacy] [--attachments none|safe|all] [--allow-root PATH]... [--json]

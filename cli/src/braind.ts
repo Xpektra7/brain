@@ -26,6 +26,7 @@ const socket = join(home, "braind.sock");
 const pidFile = join(home, "braind.pid");
 const lockFile = join(home, "braind.lock");
 const startedAt = Date.now();
+const ingestEverySeconds = Math.max(0, Number(process.env.BRAIN_INGEST_EVERY_SECONDS ?? 0) || 0);
 
 function fail(message: string): never {
   console.error(`braind: ${message}`);
@@ -128,6 +129,44 @@ function counts(): { traces: number; fts: number; pending: number } {
   };
 }
 
+const ingestState = {
+  everySeconds: ingestEverySeconds,
+  runs: 0,
+  lastAt: null as number | null,
+  lastAdded: null as number | null,
+  lastError: null as string | null,
+};
+let ingestBusy = false;
+
+function periodicIngest(): void {
+  if (ingestBusy || shuttingDown) return;
+  ingestBusy = true;
+  try {
+    const sourcePath = process.env.BRAIN_SOURCE_DB ?? join(homedir(), ".local/share/opencode/opencode.db");
+    if (!existsSync(sourcePath)) {
+      ingestState.lastError = `source not found: ${sourcePath}`;
+      return;
+    }
+    const before = counts().traces;
+    ingestOpencode(db, {
+      sourcePath,
+      sourceKey: process.env.BRAIN_SOURCE_KEY ?? "opencode",
+      includeLegacy: true,
+      attachments: "safe",
+      allowRoots: [],
+    });
+    const after = counts().traces;
+    ingestState.runs += 1;
+    ingestState.lastAt = Date.now();
+    ingestState.lastAdded = after - before;
+    ingestState.lastError = null;
+  } catch (error) {
+    ingestState.lastError = error instanceof Error ? error.message : String(error);
+  } finally {
+    ingestBusy = false;
+  }
+}
+
 function json(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), {
     status,
@@ -205,6 +244,7 @@ const server = Bun.serve({
           schema: schemaVersion(db),
           uptimeMs: Date.now() - startedAt,
           counts: counts(),
+          ingest: ingestState,
           spool: {
             files: replay.files.length,
             replayed: replay.replayed,
@@ -272,5 +312,11 @@ console.log(
     schema: schemaVersion(db),
     spoolReplayed: replay.replayed,
     spoolErrors: replay.errors.length,
+    ingestEverySeconds,
   }),
 );
+
+if (ingestEverySeconds > 0) {
+  setInterval(periodicIngest, ingestEverySeconds * 1000);
+  console.log(JSON.stringify({ event: "ingest-scheduled", everySeconds: ingestEverySeconds }));
+}

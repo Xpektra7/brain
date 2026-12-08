@@ -295,3 +295,19 @@ evidence from both traces ended on the canonical engram, drift stayed `in sync`,
 reproduced the merged state, and a second run found no groups. On the live corpus at the
 time of writing there were 0 exact-claim groups, because the LLM varies its wording; fuzzy
 merging and predicate canonicalization are intentionally not done without review.
+
+## Scheduled ingest in the daemon (2026-12-08)
+
+`brain start --ingest-every SECONDS` runs the OpenCode ingest on that interval inside the
+single-writer daemon, so the memory stays fresh without a second process writing SQLite.
+The interval can also be set with `BRAIN_INGEST_EVERY_SECONDS`; `0` (the default) disables
+scheduling. The source defaults to `~/.local/share/opencode/opencode.db` and can be pointed
+elsewhere with `BRAIN_SOURCE_DB` and `BRAIN_SOURCE_KEY`. Attachment capture uses the `safe`
+policy with no allow-roots, matching the default CLI policy. Each run is incremental: the
+`sync_state` watermark means a second run immediately after the first inserts nothing.
+
+`brain status` reports the interval, the last run time, how many traces the last run added,
+and the last error if a run failed. A failed run does not stop the daemon; the next interval
+retries. Ingest is synchronous and can block the socket for the length of one import, which
+is acceptable for the current corpus but is a known limitation for very large first imports.
+A systemd user unit is still the recommended way to keep `braind` alive across logins.
