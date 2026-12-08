@@ -23,6 +23,7 @@ export interface EngramInput {
   salience?: number | null;
   evidence?: string[];
   relation?: string;
+  extractionRunId?: string | null;
 }
 
 export interface EngramRow {
@@ -163,7 +164,7 @@ export function addEngram(
     status: input.status ?? "active",
     superseded_by: null,
     thread_id: input.threadId ?? null,
-    extraction_run_id: null,
+    extraction_run_id: input.extractionRunId ?? null,
     salience: input.salience ?? null,
     stability: null,
     last_accessed_at: null,

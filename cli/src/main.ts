@@ -17,6 +17,8 @@ import {
   findDecision,
   findThread,
   getEngram,
+  extractLlm,
+  extractRules,
   importOpencode,
   ingestOpencode,
   initVault,
@@ -76,6 +78,8 @@ const VALUE_FLAGS = new Set([
   "trace",
   "message",
   "budget",
+  "model",
+  "batch",
 ]);
 
 function positionals(): string[] {
@@ -1210,6 +1214,74 @@ async function cmdStatus(): Promise<void> {
   console.log(`spool       ${health.spool?.replayed ?? 0} replayed, ${health.spool?.errors?.length ?? 0} errors`);
 }
 
+async function cmdExtract(): Promise<void> {
+  const rules = has("rules");
+  const llm = has("llm");
+  if (rules === llm) {
+    console.error(
+      "usage: brain extract --rules|--llm [--limit N] [--batch N] [--model M] [--trace ID] [--thread REF] [--dry-run] [--force] [--json]",
+    );
+    process.exit(1);
+  }
+  const traceId = flag("trace");
+  const threadRef = flag("thread");
+  const db = openBrain();
+  try {
+    if (!has("dry-run")) initVault(brainHome());
+    const vault = has("dry-run") ? null : openVault();
+    const dryRun = has("dry-run");
+    const force = has("force");
+    if (rules) {
+      const report = extractRules(db, vault, {
+        limit: flag("limit") ? Number(flag("limit")) : 50,
+        traceId,
+        threadId: threadRef ? resolveThread(db, threadRef) : null,
+        dryRun,
+        force,
+      });
+      if (jsonOut(report)) return;
+      console.log(`run         ${report.runId ?? "(dry run)"}`);
+      console.log(`traces      ${report.traces}`);
+      console.log(`claims      ${report.claims}`);
+      console.log(`engrams     ${report.created} created, ${report.linked} already known`);
+      console.log(`errors      ${report.errors}`);
+      if (report.dryRun) console.log("dry run     nothing written");
+      if (report.samples.length > 0) {
+        console.log("samples");
+        for (const sample of report.samples) console.log(`  ${sample.traceId}  ${sample.claim}`);
+      }
+      return;
+    }
+
+    const report = await extractLlm(db, vault, {
+      limit: flag("limit") ? Number(flag("limit")) : 40,
+      batchSize: flag("batch") ? Number(flag("batch")) : 8,
+      model: flag("model"),
+      traceId,
+      threadId: threadRef ? resolveThread(db, threadRef) : null,
+      dryRun,
+      force,
+    });
+    if (jsonOut(report)) return;
+    console.log(`run         ${report.runId ?? "(dry run)"}`);
+    console.log(`model       ${report.model ?? "(none yet)"}`);
+    console.log(`traces      ${report.traces} in ${report.batches} batch(es)`);
+    console.log(`facts       ${report.facts}`);
+    console.log(
+      `engrams     ${report.created} created, ${report.linked} already known, ${report.disputed} disputed`,
+    );
+    console.log(`questions   ${report.questions} new`);
+    console.log(`errors      ${report.errors}`);
+    if (report.dryRun) console.log("dry run     nothing written");
+    if (report.samples.length > 0) {
+      console.log("samples");
+      for (const sample of report.samples) console.log(`  ${sample.traceId}  ${sample.claim}`);
+    }
+  } finally {
+    db.close();
+  }
+}
+
 function cmdHelp(): void {
   console.log(`brain — local-first agent memory
 
@@ -1228,6 +1300,7 @@ usage:
   brain backup --out <path>
 
   brain add <claim> [--kind K] [--thread REF] [--confidence N] [--evidence TRACE]... [--json]
+  brain extract --rules|--llm [--limit N] [--batch N] [--model M] [--trace ID] [--thread REF] [--dry-run] [--force] [--json]
   brain core [--section S] [--json]
   brain core add <content> --section S [--label NAME] [--pinned] [--json]
   brain thread new <title> [--slug S] [--goal G] [--next A] [--status S] [--parent REF] [--json]
@@ -1296,6 +1369,9 @@ switch (command) {
     break;
   case "add":
     cmdAdd();
+    break;
+  case "extract":
+    await cmdExtract();
     break;
   case "core":
     cmdCore();

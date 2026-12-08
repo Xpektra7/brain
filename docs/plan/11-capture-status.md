@@ -212,3 +212,41 @@ every spool file ended as `.replayed` or `.done`. A 400-session ingest through t
 added 2,000 raw rows and 400 traces in about 2 s; a repeat added zero in 1 ms; a direct ingest
 after stopping the daemon also added zero. The live brain started and stopped cleanly at
 schema v6 with 12,419 traces.
+
+## Extraction: deterministic rules and an LLM extractor (2026-12-08)
+
+`brain extract --rules` runs deterministic, first-person patterns over conversation
+`user_text` only: name, work, study, location, origin, explicit preferences, use, and
+commitments. It writes self-contained claims with `User` as the subject, attaches the source
+trace as evidence, uses `origin: rule`, and marks the trace `extraction = 'rule'`. Objects
+that start with a pronoun or deictic (`it`, `this`, `that`, `they`, …) are rejected. It is
+idempotent: the deterministic engram id dedupes a repeated claim and adds the new evidence.
+
+`brain extract --llm` calls an OpenAI-compatible endpoint (`OPENAI_BASE_URL` and
+`OPENAI_API_KEY`, or `BRAIN_EXTRACT_BASE_URL`/`BRAIN_EXTRACT_API_KEY`). The default model is
+`deepseek-v4.1-flash:free`, with free fallbacks; `--model` overrides it. It batches traces
+and asks for JSON facts with `claim`, `kind`, `subject`, `predicate`, `object`, `event_at`,
+`confidence`, and `trace_id`. Hard gates drop a fact when the claim contains a pronoun or
+deictic, the trace id is not in the batch, the confidence is below 0.6, the kind is unknown,
+or the claim does not name the subject. The model is told to extract durable memory rather
+than a transcript summary, to ignore acknowledgements and one-off instructions, and never to
+attribute the assistant's words to the user. Each call is recorded in `model_call`; each run
+in `extraction_run` with the model, prompt version, counts, and errors. A failed batch leaves
+its traces pending so a later run retries it. `--dry-run` calls the model and reports samples
+without writing.
+
+Contradictions are only raised for functional identity predicates (`name`, `lives_in`,
+`based_in`, `from`, `birthday`, `age`). The new engram is written with `status = 'disputed'`,
+the existing engram stays active, and an open `question` records both objects. Event and
+achievement predicates are allowed to repeat, so several awards or jobs do not become false
+contradictions. The LLM may also return ambiguity questions, which are stored as open
+questions and surface in `brain brief`.
+
+Verified on a scratch copy of 67 real sessions: the rule extractor found the name, home
+location, and explicit preferences; the LLM extractor produced 10 high-quality facts from one
+long cover-letter trace, including name, university, CGPA, graduation year, EPFL application,
+and research interests. Pronoun, unknown-trace, low-confidence, and unknown-kind facts were
+rejected. A long trace initially overflowed a 1,200-token response and failed JSON parsing;
+raising the response cap to 2,500 tokens fixed it. Reindex after extraction reported zero
+drift. Not implemented yet: LLM-proposed decisions and thread updates, entity resolution,
+temporal validity for changed facts, and a review UI for low-confidence extractions.

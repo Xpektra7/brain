@@ -98,6 +98,20 @@ export {
   type ThreadRecord,
   type VaultRecords,
 } from "./reindex.js";
+export {
+  extractRules,
+  ruleHits,
+  type ExtractOptions,
+  type ExtractReport,
+  type RuleHit,
+} from "./extract.js";
+export {
+  extractLlm,
+  type LlmExtractOptions,
+  type LlmExtractReport,
+  type LlmFact,
+  type LlmQuestion,
+} from "./extract-llm.js";
 export { searchEngrams, searchMemory, type MemoryHit, type SearchKind } from "./search.js";
 export {
   activeSpoolPath,
