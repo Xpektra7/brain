@@ -31,3 +31,43 @@ export {
   type IngestOptions,
   type IngestReport,
 } from "./import/ingest.js";
+export {
+  addEngram,
+  addCoreEntry,
+  addCoreLink,
+  getEngram,
+  listEngrams,
+  listCoreEntries,
+  manualEvidenceTrace,
+  normalizeClaim,
+  type EngramInput,
+  type EngramRow,
+  type CoreInput,
+} from "./memory.js";
+export {
+  createThread,
+  findThread,
+  linkThread,
+  listThreads,
+  requireThread,
+  slugify,
+  threadContext,
+  updateThread,
+  type ThreadInput,
+  type ThreadPatch,
+  type ThreadRow,
+  type ThreadContext,
+} from "./threads.js";
+export {
+  createDecision,
+  findDecision,
+  listDecisions,
+  reverseDecision,
+  type DecisionInput,
+  type DecisionRow,
+} from "./decisions.js";
+export {
+  buildBriefing,
+  type Briefing,
+  type BriefingOptions,
+} from "./briefing.js";

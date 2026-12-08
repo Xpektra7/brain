@@ -105,3 +105,35 @@ v4 copy retained 12,252 traces and 36,328 raw rows; the v2 copy retained 11,917 
 0 raw rows. Both passed `quick_check` and wrote an automatic pre-migration backup. The kill
 window did not land exactly between the projection commit and the watermark write; that write
 is ordered after the projection, and a missed watermark only causes the next ingest to rescan.
+
+## Manual memory layer (schema v6)
+
+Schema v6 adds the knowledge, identity, intent, and work-queue tables: `entity`,
+`entity_alias`, `entity_mention`, `entity_link`, `entity_candidate`, `thread`, `engram`,
+`engram_evidence`, `core_entry`, `core_link`, `thread_link`, `artifact`, `decision`,
+`question`, `job`, `model_call`, `extraction_run`, `consolidation_run`, and
+`retrieval_log`, plus `engram_fts`. The migration was verified on a copy of the v5 live
+database and then applied live. Trace content digests matched the pre-migration backup
+exactly, 12,363 traces and 12,363 FTS rows were retained, `quick_check` passed, and every new
+table was empty. An incremental ingest after the migration added 56 traces without error.
+
+The manual commands are deliberately small and explicit:
+
+- `brain add <claim>` writes an engram and, unless `--evidence` supplies trace ids, creates a
+  manual evidence trace whose `user_text` is the claim. That keeps every engram evidence-backed
+  and makes the claim findable through `brain search`.
+- `brain core add` writes a curated entry; `brain core` lists the active core.
+- `brain thread new|list|show|set|link` opens, updates, and links intent. `depends_on` is
+  directional; `thread show --depth N` and `brain brief --thread` traverse it.
+- `brain decision add|list|reverse` stores a decision as an engram plus a `decision` row keyed
+  by that engram (`decision.engram_id` is `NOT NULL UNIQUE`). Reversal retracts or supersedes
+  the underlying engram rather than editing history.
+- `brain brief` reports freshness, threads, active decisions, engrams, core, open questions,
+  and recent conversation. Focused briefings include dependency threads and their engrams,
+  labelled with the thread that pulled them in.
+
+This slice is manual only. There is no vault, daemon, spool, extraction, automatic
+consolidation, entity resolution, or OpenCode plugin yet. `engram.tier` does not exist; core
+membership is `core_entry` plus `core_link`. Same-name identity ambiguity must still be asked,
+not guessed. Automatic extraction must not create engrams without evidence or with unresolved
+pronouns.

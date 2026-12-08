@@ -1,0 +1,227 @@
+import type { BrainDb } from "./db.js";
+import { digest, shortId } from "./ids.js";
+import { upsertTrace } from "./trace.js";
+
+export function normalizeClaim(text: string): string {
+  return text.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+export interface EngramInput {
+  claim: string;
+  kind?: string;
+  subjectId?: string | null;
+  predicate?: string | null;
+  objectText?: string | null;
+  objectId?: string | null;
+  eventAt?: number | null;
+  confidence?: number;
+  origin?: string;
+  polarity?: string;
+  status?: string;
+  threadId?: string | null;
+  salience?: number | null;
+  evidence?: string[];
+  relation?: string;
+}
+
+export interface EngramRow {
+  id: string;
+  kind: string;
+  claim: string;
+  subject_id: string | null;
+  predicate: string | null;
+  object_text: string | null;
+  object_id: string | null;
+  event_at: number | null;
+  confidence: number;
+  origin: string;
+  polarity: string;
+  status: string;
+  superseded_by: string | null;
+  thread_id: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export function manualEvidenceTrace(db: BrainDb, claim: string): string {
+  const now = Date.now();
+  const sourceId = shortId("src", "manual", "manual");
+  db.prepare(
+    `INSERT INTO source (id, kind, host, external_id, project, started_at, imported_at, meta)
+     VALUES (?, 'manual', 'manual', 'manual', NULL, ?, ?, ?)
+     ON CONFLICT(id) DO NOTHING`,
+  ).run(sourceId, now, now, JSON.stringify({ label: "manual capture" }));
+  const externalId = `manual:${digest(normalizeClaim(claim)).slice(0, 24)}`;
+  return upsertTrace(db, {
+    sourceId,
+    sessionId: "manual",
+    externalId,
+    userText: claim.trim(),
+    startedAt: now,
+    kind: "imported",
+  });
+}
+
+function requireTrace(db: BrainDb, traceId: string): void {
+  const row = db.prepare("SELECT id FROM trace WHERE id = ?").get(traceId);
+  if (!row) throw new Error(`unknown trace: ${traceId}`);
+}
+
+export function addEngram(db: BrainDb, input: EngramInput): { id: string; created: boolean; evidence: string[] } {
+  const claim = input.claim.trim();
+  if (!claim) throw new Error("claim is required");
+  const kind = input.kind ?? "fact";
+  const subjectId = input.subjectId ?? null;
+  const predicate = input.predicate ?? null;
+  const objectText = input.objectText ?? null;
+  const id = shortId("eng", kind, normalizeClaim(claim), subjectId ?? "", predicate ?? "", objectText ?? "");
+  const existing = db.prepare("SELECT id FROM engram WHERE id = ?").get(id) as { id: string } | undefined;
+
+  const supplied = (input.evidence ?? []).filter((value) => value.trim().length > 0);
+  for (const traceId of supplied) requireTrace(db, traceId);
+  const evidence = supplied.length > 0 ? supplied : [manualEvidenceTrace(db, claim)];
+  const now = Date.now();
+
+  if (!existing) {
+    db.prepare(
+      `INSERT INTO engram (
+         id, kind, claim, subject_id, predicate, object_text, object_id, event_at,
+         confidence, origin, polarity, status, thread_id, salience, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      kind,
+      claim,
+      subjectId,
+      predicate,
+      objectText,
+      input.objectId ?? null,
+      input.eventAt ?? null,
+      input.confidence ?? 1,
+      input.origin ?? "stated",
+      input.polarity ?? "positive",
+      input.status ?? "active",
+      input.threadId ?? null,
+      input.salience ?? null,
+      now,
+      now,
+    );
+  }
+
+  const relation = input.relation ?? "source";
+  const link = db.prepare(
+    `INSERT OR IGNORE INTO engram_evidence (engram_id, trace_id, relation, as_of)
+     VALUES (?, ?, ?, ?)`,
+  );
+  for (const traceId of evidence) link.run(id, traceId, relation, now);
+
+  return { id, created: !existing, evidence };
+}
+
+export function getEngram(db: BrainDb, id: string): (EngramRow & { evidence: string[] }) | null {
+  const row = db.prepare("SELECT * FROM engram WHERE id = ?").get(id) as EngramRow | undefined;
+  if (!row) return null;
+  const evidence = (
+    db.prepare("SELECT trace_id FROM engram_evidence WHERE engram_id = ? ORDER BY relation, trace_id").all(id) as Array<{
+      trace_id: string;
+    }>
+  ).map((entry) => entry.trace_id);
+  return { ...row, evidence };
+}
+
+export function listEngrams(
+  db: BrainDb,
+  options: { threadId?: string | null; status?: string; limit?: number } = {},
+): EngramRow[] {
+  const conditions: string[] = [];
+  const params: Array<string | number> = [];
+  if (options.threadId !== undefined) {
+    conditions.push(options.threadId === null ? "thread_id IS NULL" : "thread_id = ?");
+    if (options.threadId !== null) params.push(options.threadId);
+  }
+  if (options.status) {
+    conditions.push("status = ?");
+    params.push(options.status);
+  }
+  const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+  params.push(options.limit ?? 20);
+  return db
+    .prepare(`SELECT * FROM engram ${where} ORDER BY created_at DESC LIMIT ?`)
+    .all(...params) as EngramRow[];
+}
+
+export interface CoreInput {
+  section: string;
+  content: string;
+  label?: string | null;
+  origin?: string;
+  polarity?: string;
+  confidence?: number;
+  status?: string;
+  pinned?: boolean;
+  threadId?: string | null;
+  supportCount?: number | null;
+}
+
+export function addCoreEntry(db: BrainDb, input: CoreInput): { id: string; created: boolean } {
+  const content = input.content.trim();
+  if (!content) throw new Error("content is required");
+  const section = input.section.trim();
+  if (!section) throw new Error("section is required");
+  const id = shortId("core", section, normalizeClaim(content), input.label ?? "");
+  const now = Date.now();
+  const existing = db.prepare("SELECT id FROM core_entry WHERE id = ?").get(id) as { id: string } | undefined;
+  if (!existing) {
+    db.prepare(
+      `INSERT INTO core_entry (
+         id, section, label, content, origin, polarity, confidence, status,
+         pinned, first_seen, last_confirmed, thread_id, support_count
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      section,
+      input.label ?? null,
+      content,
+      input.origin ?? "stated",
+      input.polarity ?? "positive",
+      input.confidence ?? 1,
+      input.status ?? "active",
+      input.pinned ? 1 : 0,
+      now,
+      now,
+      input.threadId ?? null,
+      input.supportCount ?? null,
+    );
+  }
+  return { id, created: !existing };
+}
+
+export function listCoreEntries(
+  db: BrainDb,
+  options: { section?: string; status?: string; limit?: number } = {},
+): Array<Record<string, unknown>> {
+  const conditions: string[] = [];
+  const params: Array<string | number> = [];
+  if (options.section) {
+    conditions.push("section = ?");
+    params.push(options.section);
+  }
+  conditions.push("status = ?");
+  params.push(options.status ?? "active");
+  params.push(options.limit ?? 100);
+  return db
+    .prepare(`SELECT * FROM core_entry WHERE ${conditions.join(" AND ")} ORDER BY section, pinned DESC, content LIMIT ?`)
+    .all(...params) as Array<Record<string, unknown>>;
+}
+
+export function addCoreLink(
+  db: BrainDb,
+  coreId: string,
+  kind: string,
+  target: string,
+  asOf = Date.now(),
+): void {
+  db.prepare(
+    `INSERT OR IGNORE INTO core_link (core_id, kind, target, as_of) VALUES (?, ?, ?, ?)`,
+  ).run(coreId, kind, target, asOf);
+}

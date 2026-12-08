@@ -4,21 +4,68 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import {
+  addCoreEntry,
+  addEngram,
   backup,
   brainHome,
+  buildBriefing,
+  createDecision,
+  createThread,
   dbPath,
+  findThread,
   importOpencode,
   ingestOpencode,
+  linkThread,
+  listCoreEntries,
+  listDecisions,
+  listEngrams,
+  listThreads,
   openBrain,
+  reverseDecision,
   schemaVersion,
   searchTraces,
   stats,
+  threadContext,
   traceIntegrity,
+  updateThread,
+  type ThreadRow,
 } from "brain-core";
 
 const args = process.argv.slice(2);
 const command = args[0] ?? "help";
-const VALUE_FLAGS = new Set(["limit", "db", "home", "out", "attachments", "allow-root", "source-id"]);
+const VALUE_FLAGS = new Set([
+  "limit",
+  "db",
+  "home",
+  "out",
+  "attachments",
+  "allow-root",
+  "source-id",
+  "kind",
+  "thread",
+  "subject",
+  "predicate",
+  "object",
+  "confidence",
+  "evidence",
+  "section",
+  "label",
+  "goal",
+  "slug",
+  "next",
+  "outcome",
+  "status",
+  "parent",
+  "reason",
+  "rationale",
+  "alternative",
+  "depth",
+  "by",
+  "title",
+  "origin",
+  "polarity",
+  "trace",
+]);
 
 function positionals(): string[] {
   const out: string[] = [];
@@ -56,6 +103,27 @@ function allowRoots(): string[] {
     roots.push(root);
   }
   return roots;
+}
+
+function multi(name: string): string[] {
+  const values: string[] = [];
+  for (let i = 1; i < args.length; i += 1) {
+    const arg = args[i];
+    const exact = `--${name}`;
+    if (arg !== exact && !arg.startsWith(`${exact}=`)) continue;
+    const value = arg === exact ? args[++i] : arg.slice(exact.length + 1);
+    if (!value || value.startsWith("--")) throw new Error(`--${name} requires a value`);
+    values.push(value);
+  }
+  return values;
+}
+
+function num(name: string): number | undefined {
+  const raw = flag(name);
+  if (raw === undefined || raw === "true") return undefined;
+  const value = Number(raw);
+  if (!Number.isFinite(value)) throw new Error(`--${name} must be a number`);
+  return value;
 }
 
 function human(bytes: number): string {
@@ -268,6 +336,21 @@ function cmdDoctor(): void {
       return [];
     }
   })();
+  const memory = (() => {
+    try {
+      const count = (table: string) =>
+        (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+      return {
+        engrams: count("engram"),
+        threads: count("thread"),
+        decisions: count("decision"),
+        core: count("core_entry"),
+        openQuestions: count("question WHERE status = 'open'"),
+      };
+    } catch {
+      return null;
+    }
+  })();
   db.close();
 
   const warnings: string[] = [];
@@ -297,6 +380,12 @@ function cmdDoctor(): void {
       `sync        ${row.source_key} at ${when(row.last_time)} (${row.sessions} scanned last run, checked ${when(row.updated_at)})`,
     );
   }
+  if (memory) {
+    console.log(
+      `memory      ${memory.engrams} engrams, ${memory.threads} threads, ${memory.decisions} decisions, ${memory.core} core entries`,
+    );
+    if (memory.openQuestions > 0) console.log(`questions   ${memory.openQuestions} open`);
+  }
   console.log(`warnings    ${warnings.length === 0 ? "none" : warnings.join("; ")}`);
 }
 
@@ -316,6 +405,346 @@ function cmdBackup(): void {
   console.log(`backup written to ${out}`);
 }
 
+function jsonOut(value: unknown): boolean {
+  if (!has("json")) return false;
+  console.log(JSON.stringify(value, null, 2));
+  return true;
+}
+
+function resolveThread(db: ReturnType<typeof openBrain>, ref: string): string {
+  const thread = findThread(db, ref);
+  if (!thread) throw new Error(`unknown thread: ${ref}`);
+  return thread.id;
+}
+
+function printThreadLine(thread: ThreadRow, indent = ""): void {
+  const status = thread.status === "active" ? "" : ` [${thread.status}]`;
+  console.log(`${indent}${thread.slug}${status}  ${thread.title}`);
+  if (thread.goal) console.log(`${indent}  goal: ${thread.goal}`);
+  if (thread.next_action) console.log(`${indent}  next: ${thread.next_action}`);
+  if (thread.status_reason) console.log(`${indent}  why:  ${thread.status_reason}`);
+  if (thread.outcome) console.log(`${indent}  outcome: ${thread.outcome}`);
+}
+
+function cmdAdd(): void {
+  const claim = positionals().join(" ").trim();
+  if (!claim) {
+    console.error('usage: brain add <claim> [--kind K] [--thread REF] [--confidence N] [--evidence TRACE]...');
+    process.exit(1);
+  }
+  const db = openBrain();
+  try {
+    const threadRef = flag("thread");
+    const result = addEngram(db, {
+      claim,
+      kind: flag("kind"),
+      subjectId: flag("subject") ?? null,
+      predicate: flag("predicate") ?? null,
+      objectText: flag("object") ?? null,
+      confidence: num("confidence"),
+      origin: flag("origin") ?? "stated",
+      polarity: flag("polarity") ?? "positive",
+      status: flag("status") ?? "active",
+      threadId: threadRef ? resolveThread(db, threadRef) : null,
+      evidence: multi("evidence"),
+    });
+    if (jsonOut(result)) return;
+    console.log(`${result.created ? "added" : "exists"} ${result.id}`);
+    console.log(`evidence ${result.evidence.join(", ")}`);
+  } finally {
+    db.close();
+  }
+}
+
+function cmdCore(): void {
+  const parts = positionals();
+  const db = openBrain();
+  try {
+    if (parts[0] === "add") {
+      const content = parts.slice(1).join(" ").trim();
+      if (!content) {
+        console.error('usage: brain core add <content> --section SECTION [--label NAME] [--pinned]');
+        process.exit(1);
+      }
+      const result = addCoreEntry(db, {
+        section: flag("section") ?? "identity",
+        content,
+        label: flag("label") ?? null,
+        pinned: has("pinned"),
+        threadId: flag("thread") ? resolveThread(db, flag("thread")!) : null,
+      });
+      if (jsonOut(result)) return;
+      console.log(`${result.created ? "added" : "exists"} ${result.id}`);
+      return;
+    }
+
+    const entries = listCoreEntries(db, {
+      section: flag("section"),
+      limit: flag("limit") ? Number(flag("limit")) : 100,
+    });
+    if (jsonOut(entries)) return;
+    if (entries.length === 0) {
+      console.log("core is empty; use \"brain core add\" to add a durable entry");
+      return;
+    }
+    let section = "";
+    for (const entry of entries) {
+      if (entry.section !== section) {
+        section = String(entry.section);
+        console.log(`\n${section}`);
+      }
+      const pin = Number(entry.pinned) === 1 ? "*" : " ";
+      const label = entry.label ? `${entry.label}: ` : "";
+      console.log(`${pin} ${label}${entry.content}`);
+    }
+  } finally {
+    db.close();
+  }
+}
+
+function cmdThread(): void {
+  const parts = positionals();
+  const sub = parts[0] ?? "list";
+  const db = openBrain();
+  try {
+    if (sub === "new") {
+      const title = parts.slice(1).join(" ").trim();
+      if (!title) {
+        console.error("usage: brain thread new <title> [--slug S] [--goal G] [--next A] [--status S]");
+        process.exit(1);
+      }
+      const parent = flag("parent");
+      const result = createThread(db, {
+        title,
+        slug: flag("slug"),
+        goal: flag("goal") ?? null,
+        nextAction: flag("next") ?? null,
+        status: flag("status") ?? "active",
+        parentId: parent ? resolveThread(db, parent) : null,
+      });
+      if (jsonOut(result)) return;
+      printThreadLine(result.thread);
+      console.log(result.created ? "" : "(existing)");
+      return;
+    }
+
+    if (sub === "list") {
+      const threads = listThreads(db, {
+        status: flag("status") ?? "all",
+        limit: flag("limit") ? Number(flag("limit")) : 50,
+      });
+      if (jsonOut(threads)) return;
+      if (threads.length === 0) {
+        console.log("no threads; use \"brain thread new\" to open one");
+        return;
+      }
+      for (const thread of threads) printThreadLine(thread);
+      return;
+    }
+
+    const ref = parts[1];
+    if (!ref) {
+      console.error("usage: brain thread show|set|link <ref> ...");
+      process.exit(1);
+    }
+
+    if (sub === "show") {
+      const depth = flag("depth") ? Number(flag("depth")) : 2;
+      const context = threadContext(db, ref, depth);
+      if (jsonOut(context)) return;
+      printThreadLine(context.thread);
+      if (context.links.length > 0) {
+        console.log("\nlinks");
+        for (const link of context.links) console.log(`  ${link.relation} ${link.target_id}`);
+      }
+      if (context.decisions.length > 0) {
+        console.log("\ndecisions");
+        for (const decision of context.decisions) {
+          console.log(`  ${decision.id}  ${decision.statement}`);
+          if (decision.rationale) console.log(`    because ${decision.rationale}`);
+        }
+      }
+      if (context.engrams.length > 0) {
+        console.log("\nengrams");
+        for (const engram of context.engrams) console.log(`  ${engram.id}  ${engram.claim}`);
+      }
+      if (context.dependencies.length > 0) {
+        console.log("\ndepends on");
+        const walk = (contexts: typeof context.dependencies, indent: string) => {
+          for (const context of contexts) {
+            printThreadLine(context.thread, indent);
+            walk(context.dependencies, `${indent}  `);
+          }
+        };
+        walk(context.dependencies, "  ");
+      }
+      return;
+    }
+
+    if (sub === "set") {
+      const thread = updateThread(db, ref, {
+        status: flag("status") ?? undefined,
+        statusReason: flag("reason") ?? undefined,
+        nextAction: flag("next") ?? undefined,
+        outcome: flag("outcome") ?? undefined,
+        goal: flag("goal") ?? undefined,
+      });
+      if (jsonOut(thread)) return;
+      printThreadLine(thread);
+      return;
+    }
+
+    if (sub === "link") {
+      const relation = parts[2];
+      const target = parts[3];
+      if (!relation || !target) {
+        console.error("usage: brain thread link <ref> <produced|depends_on|about|supersedes> <target-id>");
+        process.exit(1);
+      }
+      linkThread(db, ref, relation, target);
+      console.log(`${ref} --${relation}--> ${target}`);
+      return;
+    }
+
+    console.error(`unknown thread command: ${sub}`);
+    process.exit(1);
+  } finally {
+    db.close();
+  }
+}
+
+function cmdDecision(): void {
+  const parts = positionals();
+  const sub = parts[0] ?? "list";
+  const db = openBrain();
+  try {
+    if (sub === "add") {
+      const statement = parts.slice(1).join(" ").trim();
+      if (!statement) {
+        console.error("usage: brain decision add <statement> [--thread REF] [--rationale R] [--alternative A]...");
+        process.exit(1);
+      }
+      const threadRef = flag("thread");
+      const result = createDecision(db, {
+        statement,
+        threadId: threadRef ? resolveThread(db, threadRef) : null,
+        rationale: flag("rationale") ?? null,
+        alternatives: multi("alternative"),
+        evidence: multi("evidence"),
+        traceId: flag("trace") ?? null,
+      });
+      if (jsonOut(result)) return;
+      console.log(`${result.created ? "added" : "exists"} ${result.decision.id} (engram ${result.decision.engram_id})`);
+      return;
+    }
+
+    if (sub === "list") {
+      const threadRef = flag("thread");
+      const decisions = listDecisions(db, {
+        threadId: threadRef ? resolveThread(db, threadRef) : undefined,
+        status: flag("status") ?? "active",
+        limit: flag("limit") ? Number(flag("limit")) : 50,
+      });
+      if (jsonOut(decisions)) return;
+      if (decisions.length === 0) {
+        console.log("no decisions");
+        return;
+      }
+      for (const decision of decisions) {
+        console.log(`${when(decision.decided_at)}  ${decision.status.padEnd(9)} ${decision.id}`);
+        console.log(`  ${decision.statement}`);
+        if (decision.rationale) console.log(`  because ${decision.rationale}`);
+        if (decision.alternatives) console.log(`  rejected ${decision.alternatives}`);
+      }
+      return;
+    }
+
+    if (sub === "reverse") {
+      const ref = parts[1];
+      if (!ref) {
+        console.error("usage: brain decision reverse <id> [--by <replacement-id>]");
+        process.exit(1);
+      }
+      const result = reverseDecision(db, ref, flag("by") ?? null);
+      if (jsonOut(result)) return;
+      console.log(`${result.id} is ${result.status}${result.superseded_by ? ` (by ${result.superseded_by})` : ""}`);
+      return;
+    }
+
+    console.error(`unknown decision command: ${sub}`);
+    process.exit(1);
+  } finally {
+    db.close();
+  }
+}
+
+function cmdBrief(): void {
+  const db = openRead();
+  try {
+    const threadRef = flag("thread");
+    if (threadRef && !findThread(db, threadRef)) throw new Error(`unknown thread: ${threadRef}`);
+    const brief = buildBriefing(db, {
+      threadRef,
+      limit: flag("limit") ? Number(flag("limit")) : 5,
+    });
+    if (jsonOut(brief)) return;
+
+    console.log(`briefing ${when(brief.generatedAt)}`);
+    if (brief.focus) console.log(`focus   ${brief.focus.slug}  ${brief.focus.title}`);
+    console.log(
+      `fresh   last trace ${when(brief.freshness.lastTraceAt)} · last sync ${when(brief.freshness.lastSyncAt)} · ` +
+        `${brief.freshness.pendingExtraction} pending · ${brief.freshness.openQuestions} questions`,
+    );
+
+    if (brief.threads.length > 0) {
+      console.log("\nthreads");
+      for (const thread of brief.threads) {
+        const via = thread.dependencyOf ? ` (via ${thread.dependencyOf})` : "";
+        console.log(`  ${thread.slug} [${thread.status}] ${thread.title}${via}`);
+        if (thread.nextAction) console.log(`    next: ${thread.nextAction}`);
+        if (thread.statusReason) console.log(`    why:  ${thread.statusReason}`);
+      }
+    }
+
+    if (brief.decisions.length > 0) {
+      console.log("\ndecisions");
+      for (const decision of brief.decisions) {
+        console.log(`  ${decision.statement}`);
+        if (decision.rationale) console.log(`    because ${decision.rationale}`);
+        if (decision.threadSlug) console.log(`    thread ${decision.threadSlug}`);
+      }
+    }
+
+    if (brief.engrams.length > 0) {
+      console.log("\nengrams");
+      for (const engram of brief.engrams) {
+        const via = engram.dependencyOf ? ` (via ${engram.dependencyOf})` : "";
+        console.log(`  [${engram.kind}] ${engram.claim} · ${engram.evidence} evidence${via}`);
+      }
+    }
+
+    if (brief.core.length > 0) {
+      console.log("\ncore");
+      for (const entry of brief.core) {
+        const label = entry.label ? `${entry.label}: ` : "";
+        console.log(`  ${entry.pinned ? "*" : " "} ${entry.section} · ${label}${entry.content}`);
+      }
+    }
+
+    if (brief.questions.length > 0) {
+      console.log("\nopen questions");
+      for (const question of brief.questions) console.log(`  ${question.question}`);
+    }
+
+    if (brief.recent.length > 0) {
+      console.log("\nrecent conversation");
+      for (const row of brief.recent) console.log(`  ${when(row.startedAt)}  ${row.snippet}`);
+    }
+  } finally {
+    db.close();
+  }
+}
+
 function cmdHelp(): void {
   console.log(`brain — local-first agent memory
 
@@ -327,6 +756,19 @@ usage:
   brain search <query> [--limit N] [--json]
   brain doctor
   brain backup --out <path>
+
+  brain add <claim> [--kind K] [--thread REF] [--confidence N] [--evidence TRACE]... [--json]
+  brain core [--section S] [--json]
+  brain core add <content> --section S [--label NAME] [--pinned] [--json]
+  brain thread new <title> [--slug S] [--goal G] [--next A] [--status S] [--parent REF] [--json]
+  brain thread list [--status S] [--limit N] [--json]
+  brain thread show <ref> [--depth N] [--json]
+  brain thread set <ref> [--status S] [--next A] [--outcome O] [--reason R] [--json]
+  brain thread link <ref> <produced|depends_on|about|supersedes> <target-id>
+  brain decision add <statement> [--thread REF] [--rationale R] [--alternative A]... [--evidence TRACE]... [--json]
+  brain decision list [--thread REF] [--status S] [--json]
+  brain decision reverse <id> [--by REPLACEMENT]
+  brain brief [--thread REF] [--limit N] [--json]
 
 environment:
   BRAIN_HOME   default ~/.brain
@@ -364,6 +806,21 @@ switch (command) {
     break;
   case "backup":
     cmdBackup();
+    break;
+  case "add":
+    cmdAdd();
+    break;
+  case "core":
+    cmdCore();
+    break;
+  case "thread":
+    cmdThread();
+    break;
+  case "decision":
+    cmdDecision();
+    break;
+  case "brief":
+    cmdBrief();
     break;
   default:
     cmdHelp();
