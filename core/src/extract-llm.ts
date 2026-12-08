@@ -84,7 +84,7 @@ function selectTraces(db: BrainDb, options: LlmExtractOptions): TraceRow[] {
       .prepare("SELECT id, user_text, assistant_text, started_at FROM trace WHERE id = ?")
       .all(options.traceId) as TraceRow[];
   }
-  const statuses = options.force ? ["pending", "rule", "llm"] : ["pending"];
+  const statuses = options.force ? ["pending", "rule", "llm", "failed"] : ["pending"];
   const placeholders = statuses.map(() => "?").join(", ");
   return db
     .prepare(
@@ -399,89 +399,115 @@ export async function extractLlm(
   const system = systemPrompt(db);
   let usedModel: string | null = null;
 
-  for (let offset = 0; offset < traces.length; offset += batchSize) {
-    const batch = traces.slice(offset, offset + batchSize);
+  const markTrace = (id: string, status: string): void => {
+    if (!dryRun) db.prepare("UPDATE trace SET extraction = ? WHERE id = ?").run(status, id);
+  };
+
+  const isParseError = (error: unknown): boolean => {
+    const message = error instanceof Error ? error.message : String(error);
+    return message.includes("JSON") || message.includes("no JSON");
+  };
+
+  const runBatch = async (batch: TraceRow[]): Promise<void> => {
     const traceIds = new Set(batch.map((trace) => trace.id));
     const messages = [
       { role: "system", content: system },
       { role: "user", content: batchPrompt(batch) },
     ];
     report.batches += 1;
-    try {
-      const result = await chatWithFallback(baseUrl, apiKey, primary, messages);
-      usedModel = result.model;
-      report.model = usedModel;
-      if (!dryRun) {
-        recordCall(db, result.model, "ok", result.tokensIn, result.tokensOut, result.latencyMs);
-      }
-      const parsed = parseJson(result.content);
-      const facts = validateFacts(parsed, traceIds);
-      const questions = validateQuestions(parsed);
-      report.facts += facts.length;
-      for (const fact of facts) {
-        if (report.samples.length < 20) report.samples.push({ traceId: fact.trace_id, claim: fact.claim });
-        if (dryRun) continue;
-        const clash = contradiction(db, fact);
-        const status = clash ? "disputed" : "active";
-        const resultInsert = addEngram(
+    const result = await chatWithFallback(baseUrl, apiKey, primary, messages);
+    usedModel = result.model;
+    report.model = usedModel;
+    if (!dryRun) {
+      recordCall(db, result.model, "ok", result.tokensIn, result.tokensOut, result.latencyMs);
+    }
+    const parsed = parseJson(result.content);
+    const facts = validateFacts(parsed, traceIds);
+    const questions = validateQuestions(parsed);
+    report.facts += facts.length;
+    for (const fact of facts) {
+      if (report.samples.length < 20) report.samples.push({ traceId: fact.trace_id, claim: fact.claim });
+      if (dryRun) continue;
+      const clash = contradiction(db, fact);
+      const status = clash ? "disputed" : "active";
+      const resultInsert = addEngram(
+        db,
+        {
+          claim: fact.claim,
+          kind: fact.kind,
+          predicate: fact.predicate,
+          objectText: fact.object,
+          eventAt: dateValue(fact.event_at),
+          confidence: fact.confidence,
+          origin: "llm",
+          status,
+          threadId: options.threadId ?? null,
+          evidence: [fact.trace_id],
+          extractionRunId: runId,
+        },
+        vault,
+      );
+      if (resultInsert.created) report.created += 1;
+      else report.linked += 1;
+      if (clash && resultInsert.created) {
+        report.disputed += 1;
+        const inserted = insertQuestion(
           db,
           {
-            claim: fact.claim,
-            kind: fact.kind,
-            predicate: fact.predicate,
-            objectText: fact.object,
-            eventAt: dateValue(fact.event_at),
-            confidence: fact.confidence,
-            origin: "llm",
-            status,
-            threadId: options.threadId ?? null,
-            evidence: [fact.trace_id],
-            extractionRunId: runId,
+            type: "contradiction",
+            question: `Which is right: "${clash.existingObject}" or "${fact.object}" for ${fact.predicate}?`,
+            options: [clash.existingObject, fact.object ?? ""].filter(Boolean),
           },
-          vault,
+          [fact.trace_id],
+          {
+            left: clash.existingId,
+            right: resultInsert.id,
+            predicate: fact.predicate ?? "",
+            object: fact.object ?? "",
+          },
         );
-        if (resultInsert.created) report.created += 1;
-        else report.linked += 1;
-        if (clash && resultInsert.created) {
-          report.disputed += 1;
-          const inserted = insertQuestion(
-            db,
-            {
-              type: "contradiction",
-              question: `Which is right: "${clash.existingObject}" or "${fact.object}" for ${fact.predicate}?`,
-              options: [clash.existingObject, fact.object ?? ""].filter(Boolean),
-            },
-            [fact.trace_id],
-            {
-              left: clash.existingId,
-              right: resultInsert.id,
-              predicate: fact.predicate ?? "",
-              object: fact.object ?? "",
-            },
-          );
-          if (inserted) report.questions += 1;
-        }
+        if (inserted) report.questions += 1;
       }
-      for (const question of questions) {
-        if (dryRun) continue;
-        if (insertQuestion(db, question, batch.map((trace) => trace.id))) report.questions += 1;
-      }
-      if (!dryRun) {
-        const mark = db.prepare("UPDATE trace SET extraction = 'llm' WHERE id = ?");
-        for (const trace of batch) mark.run(trace.id);
-      }
+    }
+    for (const question of questions) {
+      if (dryRun) continue;
+      if (insertQuestion(db, question, batch.map((trace) => trace.id))) report.questions += 1;
+    }
+    for (const trace of batch) markTrace(trace.id, "llm");
+  };
+
+  for (let offset = 0; offset < traces.length; offset += batchSize) {
+    const batch = traces.slice(offset, offset + batchSize);
+    try {
+      await runBatch(batch);
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
       report.errors += 1;
-      if (!dryRun) {
-        recordCall(
-          db,
-          primary,
-          "error",
-          null,
-          null,
-          0,
-          error instanceof Error ? error.message : String(error),
-        );
+      if (!dryRun) recordCall(db, primary, "error", null, null, 0, message);
+      if (isParseError(error)) {
+        if (batch.length > 1) {
+          for (const trace of batch) {
+            try {
+              await runBatch([trace]);
+            } catch (inner) {
+              report.errors += 1;
+              if (!dryRun) {
+                recordCall(
+                  db,
+                  primary,
+                  "error",
+                  null,
+                  null,
+                  0,
+                  inner instanceof Error ? inner.message : String(inner),
+                );
+                markTrace(trace.id, "failed");
+              }
+            }
+          }
+        } else {
+          markTrace(batch[0].id, "failed");
+        }
       }
     }
   }

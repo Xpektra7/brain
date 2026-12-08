@@ -245,3 +245,69 @@ test("llm dry run calls the model but writes nothing", async () => {
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("a malformed batch splits and isolates the poison trace", async () => {
+  const home = mkdtempSync("/tmp/opencode/brain-llm-poison-");
+  const server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const body = (await req.json()) as { messages: Array<{ role: string; content: string }> };
+      const prompt = body.messages[body.messages.length - 1]?.content ?? "";
+      if (prompt.includes("POISON")) {
+        return new Response(
+          JSON.stringify({ model: "mock-model", choices: [{ message: { content: "{not json" } }] }),
+          { headers: { "content-type": "application/json" } },
+        );
+      }
+      const traceId = prompt.match(/trace_id=(trc_[a-z0-9]+)/)?.[1] ?? "";
+      return new Response(
+        JSON.stringify({
+          model: "mock-model",
+          choices: [
+            {
+              message: {
+                content: response([
+                  {
+                    claim: "User uses Bun",
+                    kind: "fact",
+                    subject: "User",
+                    predicate: "uses",
+                    object: "Bun",
+                    event_at: null,
+                    confidence: 0.9,
+                    trace_id: traceId,
+                  },
+                ]),
+              },
+            },
+          ],
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    },
+  });
+  try {
+    const db = openBrain(home);
+    const poison = turn(db, "t1", "POISON", 1);
+    const good = turn(db, "t2", "I use Bun.", 2);
+    const report = await extractLlm(db, null, {
+      limit: 2,
+      batchSize: 2,
+      baseUrl: `http://localhost:${server.port}`,
+      apiKey: "test",
+      model: "mock",
+    });
+    expect(report.errors).toBeGreaterThan(0);
+    expect(report.created).toBe(1);
+    const statuses = db
+      .prepare("SELECT id, extraction FROM trace ORDER BY started_at")
+      .all() as Array<{ id: string; extraction: string }>;
+    expect(statuses.find((row) => row.id === poison)?.extraction).toBe("failed");
+    expect(statuses.find((row) => row.id === good)?.extraction).toBe("llm");
+    expect((db.prepare("SELECT COUNT(*) AS n FROM engram").get() as { n: number }).n).toBe(1);
+    db.close();
+  } finally {
+    server.stop(true);
+    rmSync(home, { recursive: true, force: true });
+  }
+});
