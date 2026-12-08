@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { openBrain } from "./db.js";
 import { migrations, SCHEMA_VERSION } from "./schema.js";
@@ -282,6 +282,17 @@ test("CLI exposes manual memory commands and a dependency briefing", () => {
     const listed = JSON.parse(run("decision", "list", "--thread", "focus-thread", "--json"));
     expect(listed).toHaveLength(1);
     expect(JSON.parse(run("stats", "--json")).schemaVersion).toBe("6");
+
+    expect(existsSync(join(home, "vault", "threads", "focus-thread.md"))).toBe(true);
+    expect(existsSync(join(home, "vault", "threads", "base-thread.md"))).toBe(true);
+    expect(existsSync(join(home, "vault", "core", "identity"))).toBe(true);
+    const reindex = run("reindex");
+    expect(reindex).toContain("engrams     2");
+    expect(reindex).toContain("decisions   1");
+    expect(reindex).toContain("trace       untouched");
+    const after = JSON.parse(run("brief", "--thread", "focus-thread", "--json"));
+    expect(after.threads).toHaveLength(2);
+    expect(after.engrams.map((entry: { id: string }) => entry.id)).toEqual([engram.id]);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

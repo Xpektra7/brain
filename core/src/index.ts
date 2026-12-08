@@ -71,3 +71,19 @@ export {
   type Briefing,
   type BriefingOptions,
 } from "./briefing.js";
+export {
+  atomicWrite,
+  commitVault,
+  initVault,
+  listMarkdown,
+  openVault,
+  parseMarkdown,
+  readMarkdown,
+  vaultPath,
+  writeMarkdown,
+  type Vault,
+  type VaultFields,
+  type VaultScalar,
+  type VaultValue,
+} from "./vault.js";
+export { reindexFromVault, type ReindexReport } from "./reindex.js";

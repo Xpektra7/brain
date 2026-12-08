@@ -132,8 +132,45 @@ The manual commands are deliberately small and explicit:
   and recent conversation. Focused briefings include dependency threads and their engrams,
   labelled with the thread that pulled them in.
 
-This slice is manual only. There is no vault, daemon, spool, extraction, automatic
-consolidation, entity resolution, or OpenCode plugin yet. `engram.tier` does not exist; core
-membership is `core_entry` plus `core_link`. Same-name identity ambiguity must still be asked,
-not guessed. Automatic extraction must not create engrams without evidence or with unresolved
-pronouns.
+This slice is manual only. There is no daemon, spool, extraction, automatic consolidation,
+entity resolution, or OpenCode plugin yet. `engram.tier` does not exist; core membership is
+`core_entry` plus `core_link`. Same-name identity ambiguity must still be asked, not guessed.
+Automatic extraction must not create engrams without evidence or with unresolved pronouns.
+
+## Vault-canonical curated layer (2026-12-08)
+
+`brain init` now creates `~/.brain/vault` as a git repository with `core/`, `engrams/`,
+`entities/`, `threads/`, `decisions/`, `traces/`, and `meta/`. The manual writes are
+vault-first: `brain add`, `brain core add`, `brain thread new|set|link`, `brain decision
+add|reverse`, and `core_link` updates write the markdown file, fsync it, rename it, fsync the
+directory, and only then update `index.db`. A crash between the file and the index leaves the
+vault ahead; `reindex` repairs the index. A crash before the rename acknowledges nothing.
+
+Record layout:
+
+- `threads/<slug>.md`
+- `engrams/<YYYY>/<MM>/<id>.md`
+- `decisions/<id>.md`
+- `core/<section>/<id>.md` (one file per entry rather than one file per section)
+
+Frontmatter is a narrow YAML subset: quoted strings, integers, floats, booleans, null, and
+inline arrays of strings. The body carries the claim, statement, or core content. Thread
+`links` are stored as `relation:target_kind:target_id`; core `links` as `kind:target`.
+Engram `evidence` is a list of trace ids and a single `relation`; evidence `as_of` and span
+offsets are treated as derived and are rebuilt without them.
+
+`brain reindex` deletes and rebuilds `thread`, `thread_link`, `engram`, `engram_evidence`,
+`decision`, `core_entry`, and `core_link` from the vault inside one transaction, then reports
+counts. It never touches `trace`, `source`, `raw_record`, `sync_state`, or the run logs. It
+refuses to erase a non-empty curated index when the vault has no curated records unless
+`--force` is passed, and it refuses to rebuild when any evidence trace id is missing. FTS is
+maintained by the existing engram triggers. `brain sync` commits the vault; `doctor` reports
+whether the vault is clean.
+
+Verified on a scratch brain: two threads, two engrams, one decision, one core entry, a thread
+link, and a core link produced the expected markdown files; `reindex` reproduced every
+curated row exactly and left trace and FTS untouched. Editing a thread title in the vault and
+running `reindex` changed the index to match the file. An empty vault over indexed data was
+refused, and a vault pointing at a deleted trace rolled back with no curated changes. The
+live brain's vault was created and committed; its curated tables were empty, so the first
+reindex was a no-op.

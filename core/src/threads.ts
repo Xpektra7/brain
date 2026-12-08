@@ -1,6 +1,7 @@
 import type { BrainDb } from "./db.js";
 import { shortId } from "./ids.js";
 import type { EngramRow } from "./memory.js";
+import { writeMarkdown, type Vault } from "./vault.js";
 
 export interface ThreadRow {
   id: string;
@@ -21,6 +22,49 @@ export interface ThreadRow {
   last_touched_at: number;
   stale_at: number | null;
   closed_at: number | null;
+}
+
+export function threadVaultPath(row: Pick<ThreadRow, "slug">): string {
+  return `threads/${row.slug}.md`;
+}
+
+export function writeThreadVault(vault: Vault, row: ThreadRow, links: string[]): void {
+  writeMarkdown(
+    vault,
+    threadVaultPath(row),
+    [
+      ["id", row.id],
+      ["slug", row.slug],
+      ["title", row.title],
+      ["goal", row.goal],
+      ["intent", row.intent],
+      ["status", row.status],
+      ["status_reason", row.status_reason],
+      ["next_action", row.next_action],
+      ["outcome", row.outcome],
+      ["parent_id", row.parent_id],
+      ["supersedes_id", row.supersedes_id],
+      ["salience", row.salience],
+      ["origin", row.origin],
+      ["confirmed", row.confirmed === 1],
+      ["opened_at", row.opened_at],
+      ["last_touched_at", row.last_touched_at],
+      ["stale_at", row.stale_at],
+      ["closed_at", row.closed_at],
+      ["links", links],
+    ],
+    `# ${row.title}`,
+  );
+}
+
+function threadLinks(db: BrainDb, threadId: string): string[] {
+  return (
+    db
+      .prepare(
+        "SELECT relation, target_kind, target_id FROM thread_link WHERE thread_id = ? ORDER BY relation, target_kind, target_id",
+      )
+      .all(threadId) as Array<{ relation: string; target_kind: string; target_id: string }>
+  ).map((link) => `${link.relation}:${link.target_kind}:${link.target_id}`);
 }
 
 export function slugify(text: string): string {
@@ -60,7 +104,11 @@ export interface ThreadInput {
   confirmed?: boolean;
 }
 
-export function createThread(db: BrainDb, input: ThreadInput): { thread: ThreadRow; created: boolean } {
+export function createThread(
+  db: BrainDb,
+  input: ThreadInput,
+  vault?: Vault | null,
+): { thread: ThreadRow; created: boolean } {
   const title = input.title.trim();
   if (!title) throw new Error("title is required");
   const slug = input.slug ? slugify(input.slug) : slugify(title);
@@ -71,27 +119,48 @@ export function createThread(db: BrainDb, input: ThreadInput): { thread: ThreadR
   }
   const now = Date.now();
   const status = input.status ?? "active";
+  const row: ThreadRow = {
+    id: shortId("thr", slug),
+    slug,
+    title,
+    goal: input.goal ?? null,
+    intent: input.intent ?? null,
+    status,
+    status_reason: input.statusReason ?? null,
+    next_action: input.nextAction ?? null,
+    outcome: null,
+    parent_id: input.parentId ?? null,
+    supersedes_id: null,
+    salience: input.salience ?? null,
+    origin: input.origin ?? "user",
+    confirmed: input.confirmed === false ? 0 : 1,
+    opened_at: now,
+    last_touched_at: now,
+    stale_at: null,
+    closed_at: status === "completed" || status === "abandoned" ? now : null,
+  };
+  if (vault) writeThreadVault(vault, row, []);
   db.prepare(
     `INSERT INTO thread (
        id, slug, title, goal, intent, status, status_reason, next_action, outcome,
        parent_id, salience, origin, confirmed, opened_at, last_touched_at, closed_at
      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
-    shortId("thr", slug),
-    slug,
-    title,
-    input.goal ?? null,
-    input.intent ?? null,
-    status,
-    input.statusReason ?? null,
-    input.nextAction ?? null,
-    input.parentId ?? null,
-    input.salience ?? null,
-    input.origin ?? "user",
-    input.confirmed === false ? 0 : 1,
-    now,
-    now,
-    status === "completed" || status === "abandoned" ? now : null,
+    row.id,
+    row.slug,
+    row.title,
+    row.goal,
+    row.intent,
+    row.status,
+    row.status_reason,
+    row.next_action,
+    row.parent_id,
+    row.salience,
+    row.origin,
+    row.confirmed,
+    row.opened_at,
+    row.last_touched_at,
+    row.closed_at,
   );
   return { thread: requireThread(db, slug), created: true };
 }
@@ -118,27 +187,46 @@ export interface ThreadPatch {
   title?: string;
 }
 
-export function updateThread(db: BrainDb, ref: string, patch: ThreadPatch): ThreadRow {
+export function updateThread(
+  db: BrainDb,
+  ref: string,
+  patch: ThreadPatch,
+  vault?: Vault | null,
+): ThreadRow {
   const thread = requireThread(db, ref);
   const now = Date.now();
   const status = patch.status ?? thread.status;
   const closed = status === "completed" || status === "abandoned";
+  const next: ThreadRow = {
+    ...thread,
+    title: patch.title ?? thread.title,
+    goal: patch.goal !== undefined ? patch.goal : thread.goal,
+    intent: patch.intent !== undefined ? patch.intent : thread.intent,
+    status,
+    status_reason: patch.statusReason !== undefined ? patch.statusReason : thread.status_reason,
+    next_action: patch.nextAction !== undefined ? patch.nextAction : thread.next_action,
+    outcome: patch.outcome !== undefined ? patch.outcome : thread.outcome,
+    salience: patch.salience !== undefined ? patch.salience : thread.salience,
+    last_touched_at: now,
+    closed_at: closed ? (thread.closed_at ?? now) : null,
+  };
+  if (vault) writeThreadVault(vault, next, threadLinks(db, thread.id));
   db.prepare(
     `UPDATE thread SET
        title = ?, goal = ?, intent = ?, status = ?, status_reason = ?, next_action = ?,
        outcome = ?, salience = ?, last_touched_at = ?, closed_at = ?
      WHERE id = ?`,
   ).run(
-    patch.title ?? thread.title,
-    patch.goal !== undefined ? patch.goal : thread.goal,
-    patch.intent !== undefined ? patch.intent : thread.intent,
-    status,
-    patch.statusReason !== undefined ? patch.statusReason : thread.status_reason,
-    patch.nextAction !== undefined ? patch.nextAction : thread.next_action,
-    patch.outcome !== undefined ? patch.outcome : thread.outcome,
-    patch.salience !== undefined ? patch.salience : thread.salience,
-    now,
-    closed ? (thread.closed_at ?? now) : null,
+    next.title,
+    next.goal,
+    next.intent,
+    next.status,
+    next.status_reason,
+    next.next_action,
+    next.outcome,
+    next.salience,
+    next.last_touched_at,
+    next.closed_at,
     thread.id,
   );
   return requireThread(db, thread.id);
@@ -157,7 +245,13 @@ export function targetKind(id: string): string {
 
 const RELATIONS = new Set(["produced", "depends_on", "about", "supersedes"]);
 
-export function linkThread(db: BrainDb, ref: string, relation: string, targetId: string): void {
+export function linkThread(
+  db: BrainDb,
+  ref: string,
+  relation: string,
+  targetId: string,
+  vault?: Vault | null,
+): void {
   if (!RELATIONS.has(relation)) throw new Error(`invalid thread relation: ${relation}`);
   const thread = requireThread(db, ref);
   const kind = targetKind(targetId);
@@ -167,11 +261,14 @@ export function linkThread(db: BrainDb, ref: string, relation: string, targetId:
     const row = db.prepare(`SELECT id FROM ${table} WHERE id = ?`).get(targetId);
     if (!row) throw new Error(`unknown ${kind}: ${targetId}`);
   }
+  const links = [...new Set([...threadLinks(db, thread.id), `${relation}:${kind}:${targetId}`])];
+  const now = Date.now();
+  if (vault) writeThreadVault(vault, { ...thread, last_touched_at: now }, links);
   db.prepare(
     `INSERT OR IGNORE INTO thread_link (thread_id, relation, target_kind, target_id, created_at)
      VALUES (?, ?, ?, ?, ?)`,
-  ).run(thread.id, relation, kind, targetId, Date.now());
-  db.prepare("UPDATE thread SET last_touched_at = ? WHERE id = ?").run(Date.now(), thread.id);
+  ).run(thread.id, relation, kind, targetId, now);
+  db.prepare("UPDATE thread SET last_touched_at = ? WHERE id = ?").run(now, thread.id);
 }
 
 export interface ThreadContext {

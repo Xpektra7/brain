@@ -9,18 +9,22 @@ import {
   backup,
   brainHome,
   buildBriefing,
+  commitVault,
   createDecision,
   createThread,
   dbPath,
   findThread,
   importOpencode,
   ingestOpencode,
+  initVault,
   linkThread,
   listCoreEntries,
   listDecisions,
   listEngrams,
   listThreads,
   openBrain,
+  openVault,
+  reindexFromVault,
   reverseDecision,
   schemaVersion,
   searchTraces,
@@ -28,6 +32,7 @@ import {
   threadContext,
   traceIntegrity,
   updateThread,
+  vaultPath,
   type ThreadRow,
 } from "brain-core";
 
@@ -65,6 +70,7 @@ const VALUE_FLAGS = new Set([
   "origin",
   "polarity",
   "trace",
+  "message",
 ]);
 
 function positionals(): string[] {
@@ -168,9 +174,11 @@ function cmdInit(): void {
   const home = brainHome();
   const db = openBrain(home);
   db.close();
+  const vault = initVault(home);
   const check = openRead();
   console.log(`brain home: ${home}`);
   console.log(`database:   ${dbPath(home)}`);
+  console.log(`vault:      ${vaultPath(home)}${vault.created ? " (created)" : ""}`);
   console.log(`schema:     v${schemaVersion(check)}`);
   check.close();
 }
@@ -351,6 +359,21 @@ function cmdDoctor(): void {
       return null;
     }
   })();
+  const vault = (() => {
+    const root = vaultPath();
+    if (!existsSync(root)) return null;
+    const status = Bun.spawnSync({
+      cmd: ["git", "-C", root, "status", "--porcelain"],
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (status.exitCode !== 0) return { root, dirty: -1 };
+    const dirty = status.stdout
+      .toString()
+      .split("\n")
+      .filter((line) => line.trim().length > 0).length;
+    return { root, dirty };
+  })();
   db.close();
 
   const warnings: string[] = [];
@@ -364,6 +387,8 @@ function cmdDoctor(): void {
     warnings.push(`${integrity.orphanSources} traces reference a missing source`);
   }
   if (integrity.quickCheck !== "ok") warnings.push(`sqlite check: ${integrity.quickCheck}`);
+  if (vault?.dirty === -1) warnings.push("vault git status failed");
+  if (vault && vault.dirty > 0) warnings.push(`vault has ${vault.dirty} uncommitted change(s)`);
   if (report.lastAt && Date.now() - report.lastAt > 7 * 24 * 3600 * 1000) {
     warnings.push(`last trace is ${when(report.lastAt)}`);
   }
@@ -385,6 +410,9 @@ function cmdDoctor(): void {
       `memory      ${memory.engrams} engrams, ${memory.threads} threads, ${memory.decisions} decisions, ${memory.core} core entries`,
     );
     if (memory.openQuestions > 0) console.log(`questions   ${memory.openQuestions} open`);
+  }
+  if (vault) {
+    console.log(`vault       ${vault.dirty === 0 ? "clean" : vault.dirty < 0 ? "unreadable" : `${vault.dirty} uncommitted`}`);
   }
   console.log(`warnings    ${warnings.length === 0 ? "none" : warnings.join("; ")}`);
 }
@@ -447,7 +475,7 @@ function cmdAdd(): void {
       status: flag("status") ?? "active",
       threadId: threadRef ? resolveThread(db, threadRef) : null,
       evidence: multi("evidence"),
-    });
+    }, openVault());
     if (jsonOut(result)) return;
     console.log(`${result.created ? "added" : "exists"} ${result.id}`);
     console.log(`evidence ${result.evidence.join(", ")}`);
@@ -472,7 +500,7 @@ function cmdCore(): void {
         label: flag("label") ?? null,
         pinned: has("pinned"),
         threadId: flag("thread") ? resolveThread(db, flag("thread")!) : null,
-      });
+      }, openVault());
       if (jsonOut(result)) return;
       console.log(`${result.created ? "added" : "exists"} ${result.id}`);
       return;
@@ -521,7 +549,7 @@ function cmdThread(): void {
         nextAction: flag("next") ?? null,
         status: flag("status") ?? "active",
         parentId: parent ? resolveThread(db, parent) : null,
-      });
+      }, openVault());
       if (jsonOut(result)) return;
       printThreadLine(result.thread);
       console.log(result.created ? "" : "(existing)");
@@ -588,7 +616,7 @@ function cmdThread(): void {
         nextAction: flag("next") ?? undefined,
         outcome: flag("outcome") ?? undefined,
         goal: flag("goal") ?? undefined,
-      });
+      }, openVault());
       if (jsonOut(thread)) return;
       printThreadLine(thread);
       return;
@@ -601,7 +629,7 @@ function cmdThread(): void {
         console.error("usage: brain thread link <ref> <produced|depends_on|about|supersedes> <target-id>");
         process.exit(1);
       }
-      linkThread(db, ref, relation, target);
+      linkThread(db, ref, relation, target, openVault());
       console.log(`${ref} --${relation}--> ${target}`);
       return;
     }
@@ -632,7 +660,7 @@ function cmdDecision(): void {
         alternatives: multi("alternative"),
         evidence: multi("evidence"),
         traceId: flag("trace") ?? null,
-      });
+      }, openVault());
       if (jsonOut(result)) return;
       console.log(`${result.created ? "added" : "exists"} ${result.decision.id} (engram ${result.decision.engram_id})`);
       return;
@@ -665,7 +693,7 @@ function cmdDecision(): void {
         console.error("usage: brain decision reverse <id> [--by <replacement-id>]");
         process.exit(1);
       }
-      const result = reverseDecision(db, ref, flag("by") ?? null);
+      const result = reverseDecision(db, ref, flag("by") ?? null, openVault());
       if (jsonOut(result)) return;
       console.log(`${result.id} is ${result.status}${result.superseded_by ? ` (by ${result.superseded_by})` : ""}`);
       return;
@@ -745,6 +773,36 @@ function cmdBrief(): void {
   }
 }
 
+function cmdReindex(): void {
+  const db = openBrain();
+  try {
+    const vault = initVault(brainHome());
+    const report = reindexFromVault(db, openVault(), { force: has("force") });
+    if (jsonOut(report)) return;
+    console.log(`vault       ${vault.root}`);
+    console.log(`files       ${report.files}`);
+    console.log(`threads     ${report.threads} (${report.threadLinks} links)`);
+    console.log(`engrams     ${report.engrams} (${report.evidence} evidence links)`);
+    console.log(`decisions   ${report.decisions}`);
+    console.log(`core        ${report.core} (${report.coreLinks} links)`);
+    console.log("trace       untouched");
+  } finally {
+    db.close();
+  }
+}
+
+function cmdSync(): void {
+  const vault = initVault(brainHome());
+  const result = commitVault(vault, flag("message") ?? "vault: sync");
+  if (jsonOut(result)) return;
+  if (!result.committed) {
+    console.log("vault is clean");
+    return;
+  }
+  console.log(`committed ${result.files.length} change(s) in ${vault.root}`);
+  for (const file of result.files) console.log(`  ${file}`);
+}
+
 function cmdHelp(): void {
   console.log(`brain — local-first agent memory
 
@@ -769,6 +827,8 @@ usage:
   brain decision list [--thread REF] [--status S] [--json]
   brain decision reverse <id> [--by REPLACEMENT]
   brain brief [--thread REF] [--limit N] [--json]
+  brain reindex [--force] [--json]
+  brain sync [--message TEXT] [--json]
 
 environment:
   BRAIN_HOME   default ~/.brain
@@ -821,6 +881,12 @@ switch (command) {
     break;
   case "brief":
     cmdBrief();
+    break;
+  case "reindex":
+    cmdReindex();
+    break;
+  case "sync":
+    cmdSync();
     break;
   default:
     cmdHelp();
