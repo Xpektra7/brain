@@ -21,20 +21,42 @@ const GROUPS = [
       { name: "part", key: ["id"], sessionKey: "session_id" },
     ],
   },
-];
+] as const;
+
+export interface ArchiveScopes {
+  session_v2?: string[];
+  session?: string[];
+}
+
+export interface ArchiveOptions {
+  sourceKey?: string;
+  limit?: number;
+  includeLegacy?: boolean;
+  dryRun?: boolean;
+  scopes?: ArchiveScopes;
+}
+
+const BATCH = 400;
+
+function batches(ids: string[]): string[][] {
+  const out: string[][] = [];
+  for (let index = 0; index < ids.length; index += BATCH) out.push(ids.slice(index, index + BATCH));
+  return out;
+}
 
 export function archiveRaw(
   source: Database,
   target: Database,
   sourcePath: string,
-  options: { limit?: number; includeLegacy?: boolean; dryRun?: boolean },
+  options: ArchiveOptions = {},
 ): { seen: number; inserted: number; encoded: number } {
   const result = { seen: 0, inserted: 0, encoded: 0 };
   const path = resolve(sourcePath);
+  const sourceKey = options.sourceKey ?? "opencode";
   const insert = options.dryRun ? null : target.prepare(
     `INSERT OR IGNORE INTO raw_record
-     (source_path, table_name, record_key, content_hash, row_json, captured_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+     (source_path, source_key, table_name, record_key, content_hash, row_json, captured_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
   );
   const encode = (_key: string, value: unknown): unknown => {
     if (typeof value === "bigint") {
@@ -49,31 +71,39 @@ export function archiveRaw(
     return value;
   };
   const exists = source.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
+  const scan = (tableName: string, tableKey: readonly string[], sessionKey: string, ids?: string[]): void => {
+    const groups = ids ? batches(ids) : [undefined];
+    for (const batch of groups) {
+      const where = batch ? ` WHERE "${sessionKey}" IN (${batch.map(() => "?").join(",")})` : "";
+      const statement = source.prepare(`SELECT * FROM "${tableName}"${where}`).safeIntegers(true);
+      for (const row of statement.iterate(...(batch ?? [])) as Iterable<Row>) {
+        const keys = tableKey.map((key) => row[key]);
+        if (keys.some((key) => key === null || key === undefined)) {
+          throw new Error(`missing primary key in ${tableName}`);
+        }
+        const key = JSON.stringify(keys, encode);
+        const json = JSON.stringify(row, encode);
+        result.seen += 1;
+        if (insert) {
+          result.inserted += insert.run(path, sourceKey, tableName, key, digest(json), json, Date.now()).changes;
+        }
+      }
+    }
+  };
   const run = () => {
     for (const [index, group] of GROUPS.entries()) {
       if (index === 1 && options.includeLegacy === false) continue;
       if (!exists.get(group.session)) continue;
-      const limited = options.limit !== undefined;
-      const sessions = limited
-        ? new Set(
-            (source.prepare(`SELECT id FROM "${group.session}" ORDER BY time_created, id LIMIT ?`).all(options.limit) as Array<{ id: string }>).map((row) => row.id),
-          )
-        : null;
+      let ids: string[] | undefined;
+      if (options.scopes) {
+        ids = options.scopes[group.session];
+        if (!ids || ids.length === 0) continue;
+      } else if (options.limit !== undefined) {
+        ids = (source.prepare(`SELECT id FROM "${group.session}" ORDER BY time_created, id LIMIT ?`).all(options.limit) as Array<{ id: string }>).map((row) => row.id);
+      }
       for (const table of group.tables) {
         if (!exists.get(table.name)) continue;
-        for (const row of source.prepare(`SELECT * FROM "${table.name}"`).safeIntegers(true).iterate() as Iterable<Row>) {
-          if (sessions && !sessions.has(String(row[table.sessionKey]))) continue;
-          const keys = table.key.map((key) => row[key]);
-          if (keys.some((key) => key === null || key === undefined)) {
-            throw new Error(`missing primary key in ${table.name}`);
-          }
-          const key = JSON.stringify(keys, encode);
-          const json = JSON.stringify(row, encode);
-          result.seen += 1;
-          if (insert) {
-            result.inserted += insert.run(path, table.name, key, digest(json), json, Date.now()).changes;
-          }
-        }
+        scan(table.name, table.key, table.sessionKey, ids);
       }
     }
   };

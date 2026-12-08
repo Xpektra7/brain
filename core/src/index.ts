@@ -26,3 +26,8 @@ export {
   type ImportOptions,
   type ImportReport,
 } from "./import/opencode.js";
+export {
+  ingestOpencode,
+  type IngestOptions,
+  type IngestReport,
+} from "./import/ingest.js";

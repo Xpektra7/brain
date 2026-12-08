@@ -19,8 +19,10 @@ export interface AttachmentReport {
 export function archiveAttachments(
   db: Database,
   sourcePath: string,
+  sourceKey: string,
   mode: "none" | "safe" | "all" = "safe",
   allowRoots: string[] = [],
+  capturedSince = 0,
 ): AttachmentReport {
   const path = resolve(sourcePath);
   const uris = new Set<string>();
@@ -38,9 +40,9 @@ export function archiveAttachments(
     for (const child of Object.values(record)) visit(child);
   };
   const rows = db.prepare(
-    "SELECT row_json FROM raw_record WHERE source_path = ? AND table_name IN ('part', 'session_part', 'session_message')",
+    "SELECT row_json FROM raw_record WHERE source_key = ? AND captured_at >= ? AND table_name IN ('part', 'session_part', 'session_message')",
   );
-  for (const row of rows.iterate(path) as Iterable<{ row_json: string }>) {
+  for (const row of rows.iterate(sourceKey, capturedSince) as Iterable<{ row_json: string }>) {
     const record = JSON.parse(row.row_json);
     if (typeof record.data !== "string") continue;
     try {
@@ -52,7 +54,7 @@ export function archiveAttachments(
 
   const report: AttachmentReport = { referenced: uris.size, stored: 0, embedded: 0, missing: 0, unsupported: 0, oversized: 0, blocked: 0 };
   const insert = db.prepare(
-    "INSERT OR IGNORE INTO raw_attachment (source_path, uri, content_hash, content, captured_at) VALUES (?, ?, ?, ?, ?)",
+    "INSERT OR IGNORE INTO raw_attachment (source_path, source_key, uri, content_hash, content, captured_at) VALUES (?, ?, ?, ?, ?, ?)",
   );
   for (const uri of uris) {
     if (uri.startsWith("data:")) {
@@ -114,7 +116,7 @@ export function archiveAttachments(
     }
     if (content) {
       const hash = createHash("sha256").update(content).digest("hex");
-      report.stored += insert.run(path, uri, hash, content, Date.now()).changes;
+      report.stored += insert.run(path, sourceKey, uri, hash, content, Date.now()).changes;
     }
   }
   return report;

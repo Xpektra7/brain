@@ -61,3 +61,32 @@ These changes do not repair existing traces automatically or resolve conflicts i
 formats. Local attachment bytes are preserved only when successfully read within the selected
 policy and size limit. They must be validated on snapshots before any live
 re-import. Restore verification must compare identities and content, not just counts.
+
+## Live migration status (2026-12-08)
+
+The live database migrated from v2 to v4, then v5, with verified pre-migration backups.
+The final six-table reconciliation against a frozen live snapshot checked 36,553 current
+rows: 0 missing, 0 mismatched. Raw rows are append-only versions, so `raw_record` held
+36,565 rows while 36,553 were current; the gate is 0 missing and 0 mismatched, not equal
+counts. Live held 12,337 traces (1,480 conversation, 10,762 tool, 75 system, 20 attachment)
+at 2026-12-08 18:53 UTC, with a matching FTS row count and `quick_check` ok. Attachments:
+152 embedded data URLs retained, 12 local files blocked by the empty safe allowlist, 0
+stored, and no row references credentials or configuration paths.
+
+## Stable source identity and incremental capture (schema v5)
+
+Raw archive identity is now `(source_key, table_name, record_key, content_hash)` instead of
+the absolute source path. The default key is `opencode`; `--source-id KEY` sets another
+lowercase key. Importing the same logical source from a snapshot path and then from the live
+path no longer duplicates the archive. `raw_attachment` uses `(source_key, uri, content_hash)`.
+
+`sync_state(source_key, last_time, updated_at, sessions)` stores a per-source watermark taken
+from the maximum `time_updated` of the scanned sessions. `brain import` still captures the whole
+source and rescans all archived attachment references, which is what a later `--allow-root`
+run needs in order to revisit previously blocked files. `brain ingest` selects only sessions
+whose `time_updated` is strictly greater than the stored watermark, archives only their raw
+rows, and projects only those sessions, so an idle run does no work. A full import or the first
+ingest after migration seeds the watermark. If the watermark write is interrupted the next
+ingest re-scans a superset, so the failure mode is duplicate scanning, not loss. A session that
+changes without bumping `time_updated` would be missed; OpenCode updates that field after
+message writes, so the projection stays current.

@@ -71,3 +71,41 @@ test("writable open backs up an existing database before migration", () => {
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("v5 adds source identity and sync state while deduping archived rows", () => {
+  const home = mkdtempSync("/tmp/opencode/brain-v5-test-");
+  const db = new Database(join(home, "index.db"));
+  for (const migration of migrations.slice(0, 4)) migration.up(db);
+  db.exec("PRAGMA user_version = 4");
+  const insert = db.prepare(
+    "INSERT INTO raw_record (source_path, table_name, record_key, content_hash, row_json, captured_at) VALUES (?, 'part', '[\"a\"]', 'h', '{}', 1)",
+  );
+  insert.run("/one.db");
+  insert.run("/two.db");
+  db.close();
+  try {
+    const upgraded = openBrain(home);
+    expect(upgraded.query("PRAGMA user_version").get()).toEqual({ user_version: SCHEMA_VERSION });
+    expect(upgraded.query("SELECT COUNT(*) AS n FROM raw_record").get()).toEqual({ n: 1 });
+    expect(upgraded.query("SELECT source_key FROM raw_record").get()).toEqual({ source_key: "opencode" });
+    expect(
+      upgraded.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sync_state'").get(),
+    ).toBeTruthy();
+    const failed = (() => {
+      try {
+        upgraded
+          .prepare(
+            "INSERT INTO raw_record (source_path, source_key, table_name, record_key, content_hash, row_json, captured_at) VALUES ('/three.db', 'opencode', 'part', '[\"a\"]', 'h', '{}', 1)",
+          )
+          .run();
+        return false;
+      } catch {
+        return true;
+      }
+    })();
+    expect(failed).toBe(true);
+    upgraded.close();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

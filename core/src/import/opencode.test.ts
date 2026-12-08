@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { openBrain } from "../db.js";
 import { importOpencode } from "./opencode.js";
+import { ingestOpencode } from "./ingest.js";
 import { archiveRaw } from "./raw.js";
 
 test("imports legacy-only databases, preserving empty turns and complete tool output", () => {
@@ -131,6 +132,48 @@ test("raw archiving encodes blobs and retains later versions", () => {
   }
 });
 
+test("CLI ingest advances the watermark and adds only new sessions", () => {
+  const home = mkdtempSync("/tmp/opencode/brain-cli-ingest-");
+  const sourcePath = join(home, "source.db");
+  const brainHome = join(home, "brain");
+  const source = new Database(sourcePath);
+  source.exec(`CREATE TABLE session_v2 (id TEXT, time_created INTEGER, time_updated INTEGER);
+    CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);
+    CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+    INSERT INTO session_v2 VALUES ('s1', 100, 100);
+    INSERT INTO session_message VALUES ('u1', 's1', 'user', 0, 100, 100, '{"text":"first"}');`);
+  source.close();
+  const db = openBrain(brainHome);
+  db.close();
+  const run = (command: string) =>
+    Bun.spawnSync({
+      cmd: [process.execPath, join(import.meta.dir, "../../../cli/src/main.ts"), command, "opencode", "--db", sourcePath, "--json"],
+      env: { ...process.env, BRAIN_HOME: brainHome },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  try {
+    const first = run("import");
+    expect(first.exitCode).toBe(0);
+    expect(JSON.parse(first.stdout.toString()).watermark).toBe(100);
+    const sourceWriter = new Database(sourcePath);
+    sourceWriter.exec(`INSERT INTO session_v2 VALUES ('s2', 200, 200);
+      INSERT INTO session_message VALUES ('u2', 's2', 'user', 0, 200, 200, '{"text":"second"}');`);
+    sourceWriter.close();
+    const second = run("ingest");
+    expect(second.exitCode).toBe(0);
+    const report = JSON.parse(second.stdout.toString());
+    expect(report.watermarkBefore).toBe(100);
+    expect(report.watermarkAfter).toBe(200);
+    expect(report.addedTotal).toBe(1);
+    const third = run("ingest");
+    expect(third.exitCode).toBe(0);
+    expect(JSON.parse(third.stdout.toString()).addedTotal).toBe(0);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("CLI accepts multiple explicit attachment roots", () => {
   const home = mkdtempSync("/tmp/opencode/brain-cli-roots-");
   const sourcePath = join(home, "source.db");
@@ -208,6 +251,82 @@ test("projection failure rolls back all traces while raw rows remain and source 
     source.exec("BEGIN EXCLUSIVE; COMMIT");
     db.exec("DROP TRIGGER fail_projection");
     expect(importOpencode(db, { sourcePath }).turns).toBe(2);
+  } finally {
+    source.close();
+    db.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a stable source id dedupes the archive when the database moves", () => {
+  const home = mkdtempSync("/tmp/opencode/brain-source-id-");
+  const firstPath = join(home, "first.db");
+  const secondPath = join(home, "second.db");
+  const source = new Database(firstPath);
+  source.exec(`CREATE TABLE session (id TEXT, time_created INTEGER);
+    CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT);
+    CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT);
+    INSERT INTO session VALUES ('s', 1);
+    INSERT INTO message VALUES ('u', 's', 1, '{"role":"user"}');`);
+  source.close();
+  copyFileSync(firstPath, secondPath);
+  const db = openBrain(join(home, "brain"));
+  try {
+    const first = importOpencode(db, { sourcePath: firstPath });
+    expect(first.rawInserted).toBe(2);
+    const count = () => (db.prepare("SELECT COUNT(*) AS n FROM raw_record").get() as { n: number }).n;
+    expect(count()).toBe(2);
+
+    const moved = importOpencode(db, { sourcePath: secondPath });
+    expect(moved.rawInserted).toBe(0);
+    expect(count()).toBe(2);
+    expect((db.prepare("SELECT COUNT(*) AS n FROM trace").get() as { n: number }).n).toBe(1);
+
+    const separate = importOpencode(db, { sourcePath: secondPath, sourceKey: "other" });
+    expect(separate.rawInserted).toBe(2);
+    expect(count()).toBe(4);
+  } finally {
+    db.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("ingest only captures sessions changed since the watermark", () => {
+  const home = mkdtempSync("/tmp/opencode/brain-ingest-");
+  const sourcePath = join(home, "source.db");
+  const source = new Database(sourcePath);
+  source.exec(`CREATE TABLE session_v2 (id TEXT, time_created INTEGER, time_updated INTEGER);
+    CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);
+    CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+    INSERT INTO session_v2 VALUES ('s1', 100, 100);
+    INSERT INTO session_message VALUES ('u1', 's1', 'user', 0, 100, 100, '{"text":"first"}');`);
+  const db = openBrain(join(home, "brain"));
+  try {
+    const initial = importOpencode(db, { sourcePath });
+    expect(initial.sessions).toBe(1);
+    expect(initial.watermark).toBe(100);
+    expect((db.prepare("SELECT COUNT(*) AS n FROM trace").get() as { n: number }).n).toBe(1);
+
+    const quiet = ingestOpencode(db, { sourcePath });
+    expect(quiet.watermarkBefore).toBe(100);
+    expect(quiet.watermarkAfter).toBe(100);
+    expect(quiet.rawInserted).toBe(0);
+
+    source.exec(`INSERT INTO session_v2 VALUES ('s2', 200, 200);
+      INSERT INTO session_message VALUES ('u2', 's2', 'user', 0, 200, 200, '{"text":"second"}');
+      UPDATE session_v2 SET time_updated = 300 WHERE id = 's1';`);
+    const next = ingestOpencode(db, { sourcePath });
+    expect(next.sessions).toBe(2);
+    expect(next.watermarkBefore).toBe(100);
+    expect(next.watermarkAfter).toBe(300);
+    expect(next.rawInserted).toBe(3);
+    expect((db.prepare("SELECT COUNT(*) AS n FROM trace").get() as { n: number }).n).toBe(2);
+
+    const repeated = ingestOpencode(db, { sourcePath });
+    expect(repeated.sessions).toBe(0);
+    expect(repeated.rawInserted).toBe(0);
+    expect(repeated.watermarkAfter).toBe(300);
+    expect((db.prepare("SELECT COUNT(*) AS n FROM trace").get() as { n: number }).n).toBe(2);
   } finally {
     source.close();
     db.close();

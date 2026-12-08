@@ -7,7 +7,9 @@ import { archiveAttachments, type AttachmentReport } from "./attachments.js";
 
 export interface ImportOptions {
   sourcePath: string;
+  sourceKey?: string;
   limit?: number;
+  since?: number;
   dryRun?: boolean;
   includeLegacy?: boolean;
   attachments?: "none" | "safe" | "all";
@@ -15,6 +17,9 @@ export interface ImportOptions {
 }
 
 export interface ImportReport {
+  sourceKey: string;
+  since: number;
+  watermark: number;
   sessions: number;
   turns: number;
   tools: number;
@@ -39,6 +44,7 @@ interface SourceRow {
   id: string;
   title?: string | null;
   time_created?: number | null;
+  time_updated?: number | null;
   directory?: string | null;
 }
 
@@ -78,6 +84,15 @@ function tableExists(db: Database, name: string): boolean {
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
     .get(name) as { name: string } | undefined;
   return Boolean(row);
+}
+
+function columnExists(db: Database, table: string, column: string): boolean {
+  const rows = db.prepare(`PRAGMA table_info("${table}")`).all() as Array<{ name: string }>;
+  return rows.some((row) => row.name === column);
+}
+
+function timeColumn(db: Database, table: string): string {
+  return columnExists(db, table, "time_updated") ? "time_updated" : "time_created";
 }
 
 function textOfPart(part: any): string {
@@ -170,6 +185,8 @@ function addTool(
 
 export function importOpencode(db: BrainDb, opts: ImportOptions): ImportReport {
   const started = Date.now();
+  const sourceKey = opts.sourceKey ?? "opencode";
+  const since = opts.since ?? 0;
 
   const src = new Database(opts.sourcePath, { readonly: true });
   try {
@@ -177,6 +194,9 @@ export function importOpencode(db: BrainDb, opts: ImportOptions): ImportReport {
     src.exec("BEGIN");
 
     const report: ImportReport = {
+      sourceKey,
+      since,
+      watermark: 0,
       sessions: 0,
       turns: 0,
       tools: 0,
@@ -206,11 +226,66 @@ export function importOpencode(db: BrainDb, opts: ImportOptions): ImportReport {
       }
     };
 
-    const raw = archiveRaw(src, db, opts.sourcePath, opts);
+    const hasV2 =
+      tableExists(src, "session_v2") &&
+      tableExists(src, "session_message") &&
+      tableExists(src, "session_part");
+    const hasLegacy = opts.includeLegacy !== false && tableExists(src, "session") && tableExists(src, "message");
+
+    let v2Sessions: SourceRow[] = [];
+    if (hasV2) {
+      const column = timeColumn(src, "session_v2");
+      const where = since > 0 ? `WHERE ${column} > ?` : "";
+      const rows = src
+        .prepare(`SELECT * FROM session_v2 ${where} ORDER BY time_created ASC, id ASC`)
+        .all(...(since > 0 ? [since] : [])) as SourceRow[];
+      v2Sessions = opts.limit ? rows.slice(0, opts.limit) : rows;
+    }
+
+    let legacySessions: SourceRow[] = [];
+    if (hasLegacy) {
+      const column = timeColumn(src, "session");
+      const conditions: string[] = [];
+      if (hasV2) conditions.push("id NOT IN (SELECT id FROM session_v2)");
+      if (since > 0) conditions.push(`${column} > ?`);
+      const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+      const rows = src
+        .prepare(`SELECT * FROM session ${where} ORDER BY time_created ASC, id ASC`)
+        .all(...(since > 0 ? [since] : [])) as SourceRow[];
+      legacySessions = opts.limit ? rows.slice(0, opts.limit) : rows;
+    }
+
+    report.sessions = v2Sessions.length + legacySessions.length;
+    const scopes =
+      since > 0
+        ? {
+            ...(hasV2 ? { session_v2: v2Sessions.map((session) => session.id) } : {}),
+            ...(hasLegacy ? { session: legacySessions.map((session) => session.id) } : {}),
+          }
+        : undefined;
+
+    const scanFrom = since > 0 ? started : 0;
+    const raw = archiveRaw(src, db, opts.sourcePath, {
+      ...opts,
+      sourceKey,
+      ...(scopes ? { scopes } : {}),
+    });
     report.rawSeen = raw.seen;
     report.rawInserted = raw.inserted;
     report.rawEncoded = raw.encoded;
-    if (!opts.dryRun) report.attachments = archiveAttachments(db, opts.sourcePath, opts.attachments ?? "safe", opts.allowRoots);
+    if (!opts.dryRun) {
+      report.attachments =
+        scanFrom === 0 || report.rawInserted > 0
+          ? archiveAttachments(
+              db,
+              opts.sourcePath,
+              sourceKey,
+              opts.attachments ?? "safe",
+              opts.allowRoots,
+              scanFrom,
+            )
+          : { referenced: 0, stored: 0, embedded: 0, missing: 0, unsupported: 0, oversized: 0, blocked: 0 };
+    }
 
     const count = (kind: string) => {
       report.byHost[kind] = (report.byHost[kind] ?? 0) + 1;
@@ -279,18 +354,7 @@ export function importOpencode(db: BrainDb, opts: ImportOptions): ImportReport {
     };
 
     const project = () => {
-      const hasV2 =
-        tableExists(src, "session_v2") &&
-        tableExists(src, "session_message") &&
-        tableExists(src, "session_part");
-
       if (hasV2) {
-        const sessions = src
-          .prepare("SELECT * FROM session_v2 ORDER BY time_created ASC, id ASC")
-          .all() as SourceRow[];
-        const limited = opts.limit ? sessions.slice(0, opts.limit) : sessions;
-        report.sessions += limited.length;
-
         const messagesStmt = src.prepare(
           `SELECT id, type, seq, time_created, data
              FROM session_message
@@ -304,7 +368,7 @@ export function importOpencode(db: BrainDb, opts: ImportOptions): ImportReport {
             ORDER BY message_id ASC, ordinal ASC`,
         );
 
-        for (const session of limited) {
+        for (const session of v2Sessions) {
           const sourceId = shortId("src", "opencode", session.id);
           if (!opts.dryRun) ensureSource(db, session, "opencode", "opencode");
 
@@ -419,17 +483,7 @@ export function importOpencode(db: BrainDb, opts: ImportOptions): ImportReport {
         }
       }
 
-      if (opts.includeLegacy !== false && tableExists(src, "session") && tableExists(src, "message")) {
-        const legacySessions = src
-          .prepare(
-            `SELECT * FROM session
-              ${hasV2 ? "WHERE id NOT IN (SELECT id FROM session_v2)" : ""}
-              ORDER BY time_created ASC, id ASC`,
-          )
-          .all() as SourceRow[];
-        const limited = opts.limit ? legacySessions.slice(0, opts.limit) : legacySessions;
-        report.sessions += limited.length;
-
+      if (hasLegacy) {
         const messageStmt = src.prepare(
           "SELECT id, time_created, data FROM message WHERE session_id = ? ORDER BY time_created ASC, id ASC",
         );
@@ -437,7 +491,7 @@ export function importOpencode(db: BrainDb, opts: ImportOptions): ImportReport {
           "SELECT id, message_id, data FROM part WHERE session_id = ? ORDER BY time_created ASC, id ASC",
         );
 
-        for (const session of limited) {
+        for (const session of legacySessions) {
           const sourceId = shortId("src", "opencode-legacy", session.id);
           if (!opts.dryRun) ensureSource(db, session, "opencode-legacy", "opencode-legacy");
 
@@ -510,6 +564,29 @@ export function importOpencode(db: BrainDb, opts: ImportOptions): ImportReport {
     };
     if (opts.dryRun) project();
     else db.transaction(project)();
+
+    const times = [...v2Sessions, ...legacySessions].map((session) =>
+      Number(session.time_updated ?? session.time_created ?? 0),
+    );
+    const max = times.length > 0 ? Math.max(...times) : 0;
+    if (!opts.dryRun && opts.limit === undefined) {
+      if (max > 0) {
+        db.prepare(
+          `INSERT INTO sync_state (source_key, last_time, updated_at, sessions)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(source_key) DO UPDATE SET
+             last_time = MAX(sync_state.last_time, excluded.last_time),
+             updated_at = excluded.updated_at,
+             sessions = excluded.sessions`,
+        ).run(sourceKey, max, Date.now(), v2Sessions.length + legacySessions.length);
+      }
+      const state = db.prepare("SELECT last_time FROM sync_state WHERE source_key = ?").get(sourceKey) as
+        | { last_time: number }
+        | undefined;
+      report.watermark = state?.last_time ?? since;
+    } else {
+      report.watermark = Math.max(max, since);
+    }
 
     src.exec("COMMIT");
     report.elapsedMs = Date.now() - started;

@@ -8,6 +8,7 @@ import {
   brainHome,
   dbPath,
   importOpencode,
+  ingestOpencode,
   openBrain,
   schemaVersion,
   searchTraces,
@@ -17,7 +18,7 @@ import {
 
 const args = process.argv.slice(2);
 const command = args[0] ?? "help";
-const VALUE_FLAGS = new Set(["limit", "db", "home", "out", "attachments", "allow-root"]);
+const VALUE_FLAGS = new Set(["limit", "db", "home", "out", "attachments", "allow-root", "source-id"]);
 
 function positionals(): string[] {
   const out: string[] = [];
@@ -73,6 +74,16 @@ function defaultSource(): string {
   return join(homedir(), ".local/share/opencode/opencode.db");
 }
 
+function readSourceKey(): string {
+  const key = flag("source-id") ?? "opencode";
+  if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(key)) {
+    throw new Error(
+      "invalid --source-id: use lowercase letters, digits, '.', '_' or '-' (max 64 chars)",
+    );
+  }
+  return key;
+}
+
 function requireDatabase(): void {
   if (!existsSync(dbPath())) {
     console.error(`no database at ${dbPath()}; run "brain init" first`);
@@ -104,7 +115,7 @@ function countsByKind(db: ReturnType<typeof openBrain>): Record<string, number> 
   return Object.fromEntries(rows.map((row) => [row.kind, row.c]));
 }
 
-function cmdImport(): void {
+function cmdImport(ingest: boolean): void {
   const source = flag("db") ?? defaultSource();
   if (!existsSync(source)) {
     console.error(`source not found: ${source}`);
@@ -113,28 +124,55 @@ function cmdImport(): void {
   const limit = flag("limit") ? Number(flag("limit")) : undefined;
   const dryRun = has("dry-run");
   const includeLegacy = !has("no-legacy");
+  const sourceKey = readSourceKey();
 
   const attachments = flag("attachments") ?? "safe";
   if (!["none", "safe", "all"].includes(attachments)) throw new Error("invalid attachments mode");
   const db = dryRun ? openRead() : openBrain();
   const before = countsByKind(db);
-  const report = importOpencode(db, { sourcePath: source, limit, dryRun, includeLegacy, attachments: attachments as "none" | "safe" | "all", allowRoots: allowRoots() });
+  const options = {
+    sourcePath: source,
+    sourceKey,
+    limit,
+    dryRun,
+    includeLegacy,
+    attachments: attachments as "none" | "safe" | "all",
+    allowRoots: allowRoots(),
+  };
+  const report = ingest ? ingestOpencode(db, options) : importOpencode(db, options);
   const after = dryRun ? before : countsByKind(db);
   db.close();
 
-  const addedConversations = (after.conversation ?? 0) - (before.conversation ?? 0);
-  const addedTools = (after.tool ?? 0) - (before.tool ?? 0);
-  const addedSystem = (after.system ?? 0) - (before.system ?? 0);
+  const added = (kind: string) => (after[kind] ?? 0) - (before[kind] ?? 0);
+  const addedConversations = added("conversation");
+  const addedTools = added("tool");
+  const addedSystem = added("system");
+  const addedAttachments = added("attachment");
+  const addedTotal = addedConversations + addedTools + addedSystem + addedAttachments;
+  const watermarkBefore = "watermarkBefore" in report ? report.watermarkBefore : undefined;
+  const watermarkAfter = "watermarkAfter" in report ? report.watermarkAfter : report.watermark;
 
   if (has("json")) {
     console.log(
-      JSON.stringify({ ...report, addedConversations, addedTools, addedSystem, dryRun }, null, 2),
+      JSON.stringify(
+        {
+          ...report,
+          addedConversations,
+          addedTools,
+          addedSystem,
+          addedAttachments,
+          addedTotal,
+          dryRun,
+        },
+        null,
+        2,
+      ),
     );
     return;
   }
 
-  console.log(`source      ${source} (read-only)`);
-  console.log(`sessions    ${report.sessions}`);
+  console.log(`source      ${source} (read-only, key ${sourceKey})`);
+  console.log(`sessions    ${report.sessions}${report.since > 0 ? ` changed since ${when(report.since)}` : ""}`);
   console.log(`raw rows    ${report.rawSeen} seen, ${report.rawInserted} new versions, ${report.rawEncoded} encoded values`);
   if (report.attachments) {
     const a = report.attachments;
@@ -152,9 +190,12 @@ function cmdImport(): void {
   console.log(`skipped     ${report.skipped}`);
   console.log(`text        ${human(report.bytes)}`);
   console.log(`elapsed     ${(report.elapsedMs / 1000).toFixed(2)}s`);
+  console.log(
+    `sync        ${when(watermarkBefore ?? report.since)} → ${when(watermarkAfter)}${watermarkBefore === undefined ? " (watermark)" : ""}`,
+  );
   if (!dryRun) {
     console.log(
-      `new         ${addedConversations} conversations, ${addedTools} tool traces, ${addedSystem} system traces`,
+      `new         ${addedTotal} traces: ${addedConversations} conversations, ${addedTools} tools, ${addedSystem} system, ${addedAttachments} attachments`,
     );
   } else {
     console.log("new         dry run, nothing written");
@@ -216,6 +257,17 @@ function cmdDoctor(): void {
   const size = statSync(dbPath()).size;
   const report = stats(db, size, schemaVersion(db));
   const integrity = traceIntegrity(db);
+  const sync = (() => {
+    try {
+      return db
+        .prepare(
+          "SELECT source_key, last_time, updated_at, sessions FROM sync_state ORDER BY source_key",
+        )
+        .all() as Array<{ source_key: string; last_time: number; updated_at: number; sessions: number }>;
+    } catch {
+      return [];
+    }
+  })();
   db.close();
 
   const warnings: string[] = [];
@@ -240,6 +292,11 @@ function cmdDoctor(): void {
   console.log(`pending     ${report.pending}`);
   console.log(`truncated   ${report.truncated}`);
   console.log(`sqlite      ${integrity.quickCheck}`);
+  for (const row of sync) {
+    console.log(
+      `sync        ${row.source_key} at ${when(row.last_time)} (${row.sessions} scanned last run, checked ${when(row.updated_at)})`,
+    );
+  }
   console.log(`warnings    ${warnings.length === 0 ? "none" : warnings.join("; ")}`);
 }
 
@@ -264,14 +321,18 @@ function cmdHelp(): void {
 
 usage:
   brain init
-  brain import opencode [--db PATH] [--limit N] [--dry-run] [--no-legacy] [--attachments none|safe|all] [--allow-root PATH]... [--json]
+  brain import opencode [--db PATH] [--source-id KEY] [--limit N] [--dry-run] [--no-legacy] [--attachments none|safe|all] [--allow-root PATH]... [--json]
+  brain ingest opencode [--db PATH] [--source-id KEY] [--dry-run] [--no-legacy] [--attachments none|safe|all] [--allow-root PATH]... [--json]
   brain stats [--json]
   brain search <query> [--limit N] [--json]
   brain doctor
   brain backup --out <path>
 
 environment:
-  BRAIN_HOME   default ~/.brain`);
+  BRAIN_HOME   default ~/.brain
+
+import captures the whole source and rescans attachments; ingest only
+captures sessions changed since the last sync watermark for the source id.`);
 }
 
 switch (command) {
@@ -283,7 +344,14 @@ switch (command) {
       console.error("usage: brain import opencode [--db PATH]");
       process.exit(1);
     }
-    cmdImport();
+    cmdImport(false);
+    break;
+  case "ingest":
+    if (positionals()[0] !== "opencode") {
+      console.error("usage: brain ingest opencode [--db PATH]");
+      process.exit(1);
+    }
+    cmdImport(true);
     break;
   case "stats":
     cmdStats();

@@ -104,11 +104,38 @@ CREATE TABLE raw_attachment (
 );
 `;
 
+const V5 = `
+ALTER TABLE raw_record ADD COLUMN source_key TEXT NOT NULL DEFAULT 'opencode';
+ALTER TABLE raw_attachment ADD COLUMN source_key TEXT NOT NULL DEFAULT 'opencode';
+DELETE FROM raw_record WHERE rowid NOT IN (
+  SELECT MIN(rowid) FROM raw_record
+   GROUP BY source_key, table_name, record_key, content_hash
+);
+DELETE FROM raw_attachment WHERE rowid NOT IN (
+  SELECT MIN(rowid) FROM raw_attachment
+   GROUP BY source_key, uri, content_hash
+);
+CREATE UNIQUE INDEX IF NOT EXISTS raw_record_identity
+  ON raw_record(source_key, table_name, record_key, content_hash);
+CREATE UNIQUE INDEX IF NOT EXISTS raw_attachment_identity
+  ON raw_attachment(source_key, uri, content_hash);
+CREATE INDEX IF NOT EXISTS raw_record_source ON raw_record(source_key, table_name);
+CREATE INDEX IF NOT EXISTS raw_record_capture ON raw_record(source_key, captured_at);
+CREATE INDEX IF NOT EXISTS raw_attachment_source ON raw_attachment(source_key);
+CREATE TABLE IF NOT EXISTS sync_state (
+  source_key TEXT PRIMARY KEY,
+  last_time  INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  sessions   INTEGER NOT NULL DEFAULT 0
+);
+`;
+
 export const migrations: Migration[] = [
   { version: 1, name: "trace and source", up: (db) => db.exec(V1) },
   { version: 2, name: "lossless trace columns", up: (db) => db.exec(V2) },
   { version: 3, name: "raw source record archive", up: (db) => db.exec(V3) },
   { version: 4, name: "raw attachment archive", up: (db) => db.exec(V4) },
+  { version: 5, name: "stable source identity and sync state", up: (db) => db.exec(V5) },
 ];
 
 export const SCHEMA_VERSION = migrations[migrations.length - 1].version;
