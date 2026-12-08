@@ -13,7 +13,9 @@ import {
   createDecision,
   createThread,
   dbPath,
+  findDecision,
   findThread,
+  getEngram,
   importOpencode,
   ingestOpencode,
   initVault,
@@ -27,7 +29,7 @@ import {
   reindexFromVault,
   reverseDecision,
   schemaVersion,
-  searchTraces,
+  searchMemory,
   stats,
   threadContext,
   traceIntegrity,
@@ -71,6 +73,7 @@ const VALUE_FLAGS = new Set([
   "polarity",
   "trace",
   "message",
+  "budget",
 ]);
 
 function positionals(): string[] {
@@ -308,12 +311,16 @@ function cmdStats(): void {
 function cmdSearch(): void {
   const query = positionals().join(" ").trim();
   if (!query) {
-    console.error("usage: brain search <query>");
+    console.error("usage: brain search <query> [--kind all|engram|trace] [--limit N]");
     process.exit(1);
+  }
+  const kind = flag("kind") ?? "all";
+  if (!["all", "engram", "trace"].includes(kind)) {
+    throw new Error("invalid --kind: use all, engram, or trace");
   }
   const limit = flag("limit") ? Number(flag("limit")) : 10;
   const db = openRead();
-  const rows = searchTraces(db, query, limit);
+  const rows = searchMemory(db, query, { kind: kind as "all" | "engram" | "trace", limit });
   db.close();
 
   if (has("json")) {
@@ -321,11 +328,19 @@ function cmdSearch(): void {
     return;
   }
 
-  for (const row of rows) {
-    console.log(`${when(row.started_at)}  ${row.kind}  ${row.id}`);
-    console.log(`  ${row.snippet.replace(/\s+/g, " ").slice(0, 240)}`);
+  if (rows.length === 0) {
+    console.log("no results");
+    return;
   }
-  if (rows.length === 0) console.log("no results");
+  for (const group of ["engram", "trace"] as const) {
+    const hits = rows.filter((row) => row.type === group);
+    if (hits.length === 0) continue;
+    console.log(group === "engram" ? "engrams" : "traces");
+    for (const row of hits) {
+      console.log(`  ${when(row.at)}  ${row.kind.padEnd(12)} ${row.id}`);
+      console.log(`    ${row.snippet.replace(/\s+/g, " ").slice(0, 240)}`);
+    }
+  }
 }
 
 function cmdDoctor(): void {
@@ -803,6 +818,161 @@ function cmdSync(): void {
   for (const file of result.files) console.log(`  ${file}`);
 }
 
+function cmdRead(): void {
+  const id = positionals()[0];
+  if (!id) {
+    console.error("usage: brain read <trace|engram|thread|decision|core id or thread slug>");
+    process.exit(1);
+  }
+  const db = openRead();
+  try {
+    if (id.startsWith("trc_")) {
+      const row = db.prepare("SELECT * FROM trace WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+      if (!row) throw new Error(`unknown trace: ${id}`);
+      if (jsonOut(row)) return;
+      console.log(`${when(Number(row.started_at))}  ${row.kind}  ${row.id}`);
+      console.log(`session ${row.session_id}  source ${row.source_id}`);
+      if (row.model_provider || row.model_id) console.log(`model   ${row.model_provider ?? "?"}/${row.model_id ?? "?"}`);
+      console.log("");
+      console.log(String(row.user_text ?? ""));
+      if (row.assistant_text) {
+        console.log("\n--- assistant ---\n");
+        console.log(String(row.assistant_text));
+      }
+      if (row.truncated) console.log("\n[truncated at capture]");
+      return;
+    }
+
+    if (id.startsWith("eng_")) {
+      const engram = getEngram(db, id);
+      if (!engram) throw new Error(`unknown engram: ${id}`);
+      if (jsonOut(engram)) return;
+      console.log(`${engram.id}  [${engram.kind}] ${engram.status}`);
+      console.log(`claim      ${engram.claim}`);
+      if (engram.thread_id) console.log(`thread     ${engram.thread_id}`);
+      if (engram.subject_id) console.log(`subject    ${engram.subject_id}`);
+      if (engram.predicate) console.log(`predicate  ${engram.predicate} ${engram.object_text ?? engram.object_id ?? ""}`);
+      console.log(`confidence ${engram.confidence}  origin ${engram.origin}  polarity ${engram.polarity}`);
+      console.log(`evidence   ${engram.evidence.join(", ")}`);
+      return;
+    }
+
+    if (id.startsWith("dec_")) {
+      const decision = findDecision(db, id);
+      if (!decision) throw new Error(`unknown decision: ${id}`);
+      const engram = getEngram(db, decision.engram_id);
+      if (jsonOut({ decision, engram })) return;
+      console.log(`${decision.id}  ${decision.status}  ${when(decision.decided_at)}`);
+      console.log(`statement   ${decision.statement}`);
+      if (decision.rationale) console.log(`rationale   ${decision.rationale}`);
+      if (decision.alternatives) console.log(`alternatives ${decision.alternatives}`);
+      if (decision.thread_id) console.log(`thread      ${decision.thread_id}`);
+      console.log(`engram      ${decision.engram_id}`);
+      if (engram) console.log(`evidence    ${engram.evidence.join(", ")}`);
+      return;
+    }
+
+    if (id.startsWith("core_")) {
+      const row = db.prepare("SELECT * FROM core_entry WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+      if (!row) throw new Error(`unknown core entry: ${id}`);
+      if (jsonOut(row)) return;
+      console.log(`${row.id}  ${row.section}${Number(row.pinned) === 1 ? "  pinned" : ""}`);
+      if (row.label) console.log(`label       ${row.label}`);
+      console.log(`status      ${row.status}  origin ${row.origin}  confidence ${row.confidence ?? "—"}`);
+      console.log("");
+      console.log(String(row.content));
+      return;
+    }
+
+    const thread = findThread(db, id);
+    if (!thread) throw new Error(`unknown record: ${id}`);
+    const context = threadContext(db, thread.id, 2);
+    if (jsonOut(context)) return;
+    printThreadLine(context.thread);
+    if (context.links.length > 0) {
+      console.log("\nlinks");
+      for (const link of context.links) console.log(`  ${link.relation} ${link.target_id}`);
+    }
+    if (context.decisions.length > 0) {
+      console.log("\ndecisions");
+      for (const decision of context.decisions) console.log(`  ${decision.id}  ${decision.statement}`);
+    }
+    if (context.engrams.length > 0) {
+      console.log("\nengrams");
+      for (const engram of context.engrams) console.log(`  ${engram.id}  ${engram.claim}`);
+    }
+    if (context.dependencies.length > 0) {
+      console.log("\ndepends on");
+      const walk = (contexts: typeof context.dependencies, indent: string) => {
+        for (const entry of contexts) {
+          printThreadLine(entry.thread, indent);
+          walk(entry.dependencies, `${indent}  `);
+        }
+      };
+      walk(context.dependencies, "  ");
+    }
+  } finally {
+    db.close();
+  }
+}
+
+function cmdContext(): void {
+  const db = openRead();
+  try {
+    const threadRef = flag("thread");
+    const brief = buildBriefing(db, {
+      threadRef,
+      limit: flag("limit") ? Number(flag("limit")) : 8,
+    });
+    if (jsonOut(brief)) return;
+
+    const lines: string[] = [];
+    lines.push(`# Memory context · ${when(brief.generatedAt)}`);
+    lines.push(
+      `freshness: last trace ${when(brief.freshness.lastTraceAt)}, ${brief.freshness.pendingExtraction} pending extraction`,
+    );
+    if (brief.focus) lines.push(`focus: ${brief.focus.slug} — ${brief.focus.title}`);
+
+    if (brief.core.length > 0) {
+      lines.push("\n## Core");
+      for (const entry of brief.core) {
+        const label = entry.label ? `${entry.label}: ` : "";
+        lines.push(`- ${label}${entry.content}`);
+      }
+    }
+    if (brief.threads.length > 0) {
+      lines.push("\n## Threads");
+      for (const thread of brief.threads) {
+        const via = thread.dependencyOf ? ` (via ${thread.dependencyOf})` : "";
+        lines.push(`- ${thread.slug} [${thread.status}] ${thread.title}${via}`);
+        if (thread.nextAction) lines.push(`  next: ${thread.nextAction}`);
+        if (thread.statusReason) lines.push(`  why: ${thread.statusReason}`);
+      }
+    }
+    if (brief.decisions.length > 0) {
+      lines.push("\n## Decisions");
+      for (const decision of brief.decisions) {
+        lines.push(`- ${decision.statement}${decision.rationale ? ` — because ${decision.rationale}` : ""}`);
+      }
+    }
+    if (brief.engrams.length > 0) {
+      lines.push("\n## Engrams");
+      for (const engram of brief.engrams) lines.push(`- [${engram.kind}] ${engram.claim}`);
+    }
+    if (brief.questions.length > 0) {
+      lines.push("\n## Open questions");
+      for (const question of brief.questions) lines.push(`- ${question.question}`);
+    }
+
+    const budget = num("budget") ?? 4000;
+    let text = lines.join("\n");
+    if (text.length > budget) text = `${text.slice(0, budget)}\n…[context truncated at ${budget} chars]`;
+    console.log(text);
+  } finally {
+    db.close();
+  }
+}
+
 function cmdHelp(): void {
   console.log(`brain — local-first agent memory
 
@@ -811,7 +981,9 @@ usage:
   brain import opencode [--db PATH] [--source-id KEY] [--limit N] [--dry-run] [--no-legacy] [--attachments none|safe|all] [--allow-root PATH]... [--json]
   brain ingest opencode [--db PATH] [--source-id KEY] [--dry-run] [--no-legacy] [--attachments none|safe|all] [--allow-root PATH]... [--json]
   brain stats [--json]
-  brain search <query> [--limit N] [--json]
+  brain search <query> [--kind all|engram|trace] [--limit N] [--json]
+  brain read <id or thread slug> [--json]
+  brain context [--thread REF] [--limit N] [--budget CHARS] [--json]
   brain doctor
   brain backup --out <path>
 
@@ -860,6 +1032,12 @@ switch (command) {
     break;
   case "search":
     cmdSearch();
+    break;
+  case "read":
+    cmdRead();
+    break;
+  case "context":
+    cmdContext();
     break;
   case "doctor":
     cmdDoctor();

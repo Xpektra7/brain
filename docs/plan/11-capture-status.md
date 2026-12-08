@@ -131,6 +131,11 @@ The manual commands are deliberately small and explicit:
 - `brain brief` reports freshness, threads, active decisions, engrams, core, open questions,
   and recent conversation. Focused briefings include dependency threads and their engrams,
   labelled with the thread that pulled them in.
+- `brain search` searches engrams and traces by default, with `--kind engram|trace` to narrow.
+  Engram hits come from `engram_fts`; trace hits come from `trace_fts`.
+- `brain read` resolves a trace, engram, decision, core entry, thread id, or thread slug and
+  prints the full record. `brain context` renders a compact, character-budgeted briefing block
+  for injection.
 
 This slice is manual only. There is no daemon, spool, extraction, automatic consolidation,
 entity resolution, or OpenCode plugin yet. `engram.tier` does not exist; core membership is

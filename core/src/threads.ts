@@ -291,9 +291,12 @@ export function threadContext(db: BrainDb, ref: string, depth = 2, seen = new Se
   const decisions = db
     .prepare("SELECT * FROM decision WHERE thread_id = ? AND status = 'active' ORDER BY decided_at DESC")
     .all(thread.id) as Array<Record<string, unknown>>;
-  const engrams = db
-    .prepare("SELECT * FROM engram WHERE thread_id = ? AND status = 'active' ORDER BY created_at DESC")
-    .all(thread.id) as EngramRow[];
+  const decisionEngrams = new Set(decisions.map((decision) => String(decision.engram_id)));
+  const engrams = (
+    db
+      .prepare("SELECT * FROM engram WHERE thread_id = ? AND status = 'active' ORDER BY created_at DESC")
+      .all(thread.id) as EngramRow[]
+  ).filter((engram) => !decisionEngrams.has(engram.id));
   const dependencies: ThreadContext[] = [];
   for (const link of links) {
     if (link.relation !== "depends_on" || link.target_kind !== "thread") continue;

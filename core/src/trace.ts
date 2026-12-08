@@ -154,7 +154,7 @@ export function stats(db: BrainDb, sizeBytes: number, version: string): StatsRep
   };
 }
 
-function matchExpression(query: string): string {
+export function ftsMatchExpression(query: string): string {
   const terms = query
     .split(/\s+/)
     .map((term) => term.trim())
@@ -182,7 +182,7 @@ export function searchTraces(
         ORDER BY rank
         LIMIT ?`,
     )
-    .all(matchExpression(query), limit) as Array<{
+    .all(ftsMatchExpression(query), limit) as Array<{
     id: string;
     kind: string;
     started_at: number;

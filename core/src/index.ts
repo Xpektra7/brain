@@ -87,3 +87,4 @@ export {
   type VaultValue,
 } from "./vault.js";
 export { reindexFromVault, type ReindexReport } from "./reindex.js";
+export { searchEngrams, searchMemory, type MemoryHit, type SearchKind } from "./search.js";

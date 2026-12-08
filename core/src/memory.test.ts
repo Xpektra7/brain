@@ -23,6 +23,7 @@ import {
 } from "./threads.js";
 import { createDecision, listDecisions, reverseDecision } from "./decisions.js";
 import { buildBriefing } from "./briefing.js";
+import { searchMemory } from "./search.js";
 
 function scratch() {
   const home = mkdtempSync("/tmp/opencode/brain-memory-test-");
@@ -86,6 +87,15 @@ test("engrams are idempotent, evidence-bearing, and searchable", () => {
 
     expect(listEngrams(ctx.db, { status: "active" }).length).toBe(2);
     expect(listEngrams(ctx.db, { status: "active", threadId: null }).length).toBe(2);
+
+    const engramHits = searchMemory(ctx.db, "local-first", { kind: "engram" });
+    expect(engramHits.length).toBe(2);
+    expect(engramHits.every((hit) => hit.type === "engram")).toBe(true);
+    const traceHits = searchMemory(ctx.db, "local-first", { kind: "trace" });
+    expect(traceHits.every((hit) => hit.type === "trace")).toBe(true);
+    const allHits = searchMemory(ctx.db, "local-first", { kind: "all" });
+    expect(allHits.some((hit) => hit.type === "engram")).toBe(true);
+    expect(allHits.some((hit) => hit.type === "trace")).toBe(true);
   } finally {
     ctx.close();
   }
@@ -293,6 +303,16 @@ test("CLI exposes manual memory commands and a dependency briefing", () => {
     const after = JSON.parse(run("brief", "--thread", "focus-thread", "--json"));
     expect(after.threads).toHaveLength(2);
     expect(after.engrams.map((entry: { id: string }) => entry.id)).toEqual([engram.id]);
+
+    const search = JSON.parse(run("search", "Manual claim", "--kind", "engram", "--json"));
+    expect(search).toHaveLength(1);
+    expect(search[0].type).toBe("engram");
+    const read = run("read", engram.id);
+    expect(read).toContain("Manual claim");
+    expect(read).toContain("evidence");
+    const context = run("context", "--thread", "focus-thread", "--budget", "2000");
+    expect(context).toContain("## Decisions");
+    expect(context).toContain("Ship the manual core");
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

@@ -46,10 +46,10 @@ Deliverables:
   retrieval, and a real captured turn from the plugin.
 
 Status (2026-12-08): schema v6, the manual engram/thread/decision commands, engram FTS,
-`brain brief` with dependency traversal, the vault-canonical write path, `brain reindex`, and
-`brain sync` are live and verified. The daemon, spool, OpenCode plugin spike,
-`start`/`stop`/`status`/`read`, and the remaining phase-1 CLI surface are still open. The
-plugin spike remains deferred until it can run in a sandbox.
+`brain brief` with dependency traversal, `brain search`/`read`/`context`, the vault-canonical
+write path, `brain reindex`, and `brain sync` are live and verified. The daemon, spool,
+OpenCode plugin spike, `start`/`stop`/`status`, and `reindex` drift comparison beyond exact
+row replay are still open. The plugin spike remains deferred until it can run in a sandbox.
 
 Exit criteria:
 
