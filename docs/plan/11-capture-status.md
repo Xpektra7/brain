@@ -366,3 +366,7 @@ Running `reindex` once healed the 15 affected live rows from the vault.
 `brain consolidate` then merged 11 exact-claim groups, retiring 14 engrams and moving 17
 evidence links. After `sync`, `reindex --check` reported zero drift and `doctor` reported no
 warnings.
+
+`brain mcp-config` prints the OpenCode `mcp.servers.brain` entry with the absolute Bun and
+CLI paths, so wiring the server into `opencode.json` is a copy-paste. The entry is not
+written into the live config automatically.

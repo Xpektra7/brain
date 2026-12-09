@@ -990,6 +990,16 @@ function cmdQuestion(): void {
   }
 }
 
+function cmdMcpConfig(): void {
+  const entry = {
+    type: "local",
+    command: [process.execPath, join(import.meta.dir, "main.ts"), "mcp"],
+    environment: { BRAIN_HOME: brainHome() },
+    enabled: true,
+  };
+  console.log(JSON.stringify({ mcp: { servers: { brain: entry } } }, null, 2));
+}
+
 function cmdBrief(): void {
   const db = openRead();
   try {
@@ -1502,6 +1512,7 @@ usage:
   brain decision reverse <id> [--by REPLACEMENT]
   brain brief [--thread REF] [--limit N] [--json]
   brain mcp
+  brain mcp-config
   brain question list [--status open|answered|all] [--limit N] [--json]
   brain question answer <id> <text> [--json]
   brain reindex [--check] [--force] [--json]
@@ -1573,6 +1584,9 @@ switch (command) {
     break;
   case "mcp":
     await runMcp();
+    break;
+  case "mcp-config":
+    cmdMcpConfig();
     break;
   case "core":
     cmdCore();
