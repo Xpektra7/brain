@@ -333,7 +333,7 @@ async function handle(line: string): Promise<void> {
   try {
     switch (request.method) {
       case "initialize":
-        reply({ protocolVersion: PROTOCOL, capabilities: { tools: {} }, serverInfo: SERVER });
+        reply({ protocolVersion: PROTOCOL, capabilities: { tools: {}, resources: {} }, serverInfo: SERVER });
         return;
       case "ping":
         reply({});
@@ -341,6 +341,28 @@ async function handle(line: string): Promise<void> {
       case "tools/list":
         reply({ tools: TOOLS });
         return;
+      case "resources/list":
+        reply({
+          resources: [
+            {
+              uri: "brain://briefing",
+              name: "Brain briefing",
+              description: "Session-start briefing: freshness, threads, decisions, engrams, and core.",
+              mimeType: "text/markdown",
+            },
+          ],
+        });
+        return;
+      case "resources/read": {
+        const params = request.params ?? {};
+        const uri = typeof params.uri === "string" ? params.uri : "";
+        if (uri !== "brain://briefing") {
+          error(-32602, `unknown resource: ${uri}`);
+          return;
+        }
+        reply({ contents: [{ uri, mimeType: "text/markdown", text: context({}) }] });
+        return;
+      }
       case "tools/call": {
         const params = request.params ?? {};
         const name = typeof params.name === "string" ? params.name : "";

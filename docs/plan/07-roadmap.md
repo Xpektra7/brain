@@ -127,7 +127,8 @@ Deliverables:
   search, related-entity hints.
 - `retrieval_log`; budget enforcement; cluster de-duplication.
 - MCP server. ✅ `memory_search`, `memory_context`, `memory_read`, `memory_thread`,
-  `memory_entity`, `memory_add`; `memory_feedback` and `brain://briefing` still open.
+  `memory_entity`, `memory_add`, plus the `brain://briefing` resource;
+  `memory_feedback` still open.
 - OpenCode adapter: hello-world spike first, then `chat.message` capture,
   `session.idle` completion, `experimental.chat.system.transform` injection, `memory` tool.
 

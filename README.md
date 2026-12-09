@@ -85,7 +85,8 @@ to load it. The server exposes:
 - `memory_entity` — look up an entity by id, name, or alias, with linked engrams
 - `memory_add` — store a claim, forwarding to the daemon when it is up
 
-`brain mcp-config` without `--write` prints the JSON entry instead.
+It also serves the `brain://briefing` resource. `brain mcp-config` without `--write`
+prints the JSON entry instead.
 
 ### Run it as a service
 

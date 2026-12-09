@@ -349,6 +349,7 @@ rejected without rewriting history, and a later correction can supersede them.
 - `memory_entity` — one entity by id, name, or alias, with aliases and linked engrams.
 - `memory_add` — store a self-contained claim.
 
+It also serves the `brain://briefing` resource (session-start briefing as markdown).
 The server opens the index read-only for reads. `memory_add` goes through the running
 daemon's `/v1/engram` route, keeping the single-writer invariant; when the daemon is not
 running it falls back to the same direct vault-first write the CLI uses. The daemon route

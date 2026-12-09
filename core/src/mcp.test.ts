@@ -63,6 +63,19 @@ test("mcp speaks JSON-RPC and exposes memory tools", async () => {
           id: 7,
           method: "tools/call",
           params: { name: "nope", arguments: {} },
+        })}\n` +
+        `${JSON.stringify({ jsonrpc: "2.0", id: 8, method: "resources/list" })}\n` +
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          id: 9,
+          method: "resources/read",
+          params: { uri: "brain://briefing" },
+        })}\n` +
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          id: 10,
+          method: "resources/read",
+          params: { uri: "brain://missing" },
         })}\n`,
     );
     child.stdin.end();
@@ -90,6 +103,9 @@ test("mcp speaks JSON-RPC and exposes memory tools", async () => {
     expect(byId.get(6).result.content[0].text).toContain("PayProof");
     expect(byId.get(6).result.content[0].text).toContain("finish footer");
     expect(byId.get(7).result.isError).toBe(true);
+    expect(byId.get(8).result.resources[0].uri).toBe("brain://briefing");
+    expect(byId.get(9).result.contents[0].text).toContain("briefing");
+    expect(byId.get(10).error.code).toBe(-32602);
 
     const search = run(home, "search", "dark mode", "--kind", "engram", "--json");
     expect(search).toContain("User prefers dark mode");
