@@ -1,7 +1,10 @@
 # brain — design plan
 
-Status: **pre-implementation**. Everything in this directory is the agreed design as of
-2026-12-06, before the first line of the rewrite.
+Status: **implemented through phase 1 and most of phase 3** as of 2026-12-09. The design is
+still the source of truth for what and why; see
+[11-capture-status.md](11-capture-status.md) for the live state, verified limits, and the
+handful of corrections to earlier claims. Phase 2 (entities) and encrypted export are not
+implemented yet.
 
 This plan is the source of truth for *what* we are building and *why*. It is deliberately
 more detailed than the code that exists today, because the hard part is not the storage
