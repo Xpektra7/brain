@@ -125,6 +125,7 @@ bun run brain core retract <core-id>
 bun run brain question list
 bun run brain question answer <id> "Lagos" --promote
 bun run brain question dismiss <id> --reason "stale"
+bun run brain review                    # one queue: candidates, questions, disputes
 ```
 
 Entities carry people, projects, organisations, and places. Identity and aliases live in the

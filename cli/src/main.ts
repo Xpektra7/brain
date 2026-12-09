@@ -59,6 +59,7 @@ import {
   listDecisions,
   listQuestions,
   answerQuestion,
+  reviewQueue,
   dismissQuestion,
   resolveQuestion,
   listEngrams,
@@ -1509,6 +1510,53 @@ function cmdUnit(): void {
   console.log("  systemctl --user status brain.service");
 }
 
+function cmdReview(): void {
+  const db = openRead();
+  try {
+    const kind = flag("kind") ?? "all";
+    if (!["all", "candidates", "questions", "disputes"].includes(kind)) {
+      throw new Error("--kind must be all, candidates, questions, or disputes");
+    }
+    const report = reviewQueue(db, {
+      kind: kind as "all" | "candidates" | "questions" | "disputes",
+      limit: flag("limit") ? Number(flag("limit")) : 10,
+    });
+    if (jsonOut(report)) return;
+
+    console.log(`review ${when(report.generatedAt)}`);
+    console.log(
+      `queue  ${report.counts.total} item(s): ${report.counts.candidates} candidates · ` +
+        `${report.counts.questions} questions · ${report.counts.disputes} disputes`,
+    );
+    if (report.counts.total === 0) return;
+
+    if (report.candidates.length > 0) {
+      console.log("\ncandidates");
+      for (const row of report.candidates) {
+        console.log(`${row.id}  ${row.score}  ${row.left.name} <-> ${row.right.name}`);
+        if (row.reasons.length > 0) console.log(`  ${row.reasons.join(" · ")}`);
+        console.log(`  ${row.action}`);
+      }
+    }
+    if (report.questions.length > 0) {
+      console.log("\nquestions");
+      for (const row of report.questions) {
+        console.log(`${row.id}  [${row.type}] ${row.question}`);
+        console.log(`  ${row.action}`);
+      }
+    }
+    if (report.disputes.length > 0) {
+      console.log("\ndisputes");
+      for (const row of report.disputes) {
+        console.log(`${row.id}  ${row.claim}`);
+        console.log(`  ${row.action}`);
+      }
+    }
+  } finally {
+    db.close();
+  }
+}
+
 function cmdBrief(): void {
   const db = openRead();
   try {
@@ -2041,6 +2089,7 @@ usage:
   brain decision list [--thread REF] [--status S] [--json]
   brain decision reverse <id> [--by REPLACEMENT]
   brain brief [--thread REF] [--limit N] [--json]
+  brain review [--kind all|candidates|questions|disputes] [--limit N] [--json]
   brain mcp
   brain mcp-config [--write] [--force] [--json]
   brain unit [--install] [--force] [--ingest-every N] [--json]
@@ -2137,6 +2186,9 @@ switch (command) {
     break;
   case "brief":
     cmdBrief();
+    break;
+  case "review":
+    cmdReview();
     break;
   case "question":
     cmdQuestion();

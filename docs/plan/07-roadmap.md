@@ -79,7 +79,7 @@ unmerge/link/scan, plus soft-match `entity candidates`/`accept`/`reject` on the
 `entity_candidate` queue. Identity and aliases live in the vault, mentions are derived,
 merges are reversible and move no rows, and accepted merges carry the loser's aliases
 into future scans. Automatic entity creation at bank time, capitalised-span discovery,
-a combined `brain review` queue, entity links beyond manual subject/object assignment,
+entity links beyond manual subject/object assignment,
 and session-local binding are still open.
 
 Deliverables:
@@ -88,7 +88,7 @@ Deliverables:
 - `entity_alias`, `entity_mention`, `entity_link`.
 - `brain entity list|show|merge|unmerge|alias`.
 - Candidate generation (soft matches) and the `entity_candidate` table. ✅ `entity candidates`
-- `brain review` (CLI, batch).  (queue exists; combined review command still open)
+- `brain review` (CLI, batch). ✅ read-only aggregate of candidates, questions, and disputes
 - Session-local binding.
 
 Exit criteria:

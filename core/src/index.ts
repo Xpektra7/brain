@@ -182,3 +182,11 @@ export {
   type ReplayResult,
   type SpoolRecord,
 } from "./spool.js";
+export {
+  reviewQueue,
+  type ReviewCandidate,
+  type ReviewDispute,
+  type ReviewKind,
+  type ReviewQuestion,
+  type ReviewReport,
+} from "./review.js";
