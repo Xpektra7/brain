@@ -303,9 +303,13 @@ const server = Bun.serve({
           {
             claim,
             kind: typeof body.kind === "string" ? body.kind : "fact",
+            subjectId: typeof body.subjectId === "string" ? body.subjectId : null,
             predicate: typeof body.predicate === "string" ? body.predicate : null,
             objectText: typeof body.objectText === "string" ? body.objectText : null,
             confidence: typeof body.confidence === "number" ? body.confidence : undefined,
+            origin: typeof body.origin === "string" ? body.origin : undefined,
+            polarity: typeof body.polarity === "string" ? body.polarity : undefined,
+            status: typeof body.status === "string" ? body.status : undefined,
             threadId: typeof body.threadId === "string" ? body.threadId : null,
             evidence,
           },

@@ -453,3 +453,14 @@ followed by the `--write` command above, which is the repeatable path: it merges
 rewriting the file, preserves `$schema`, `autoupdate`, providers, and the other MCP servers,
 and it never touches the live config unless `--write` is passed. Restart OpenCode to load
 the server.
+
+## CLI adds follow the single writer (2026-12-09)
+
+`brain add` now checks `/v1/health` first. If `braind` is up it POSTs the claim to
+`/v1/engram` (adding `subjectId`, `origin`, `polarity`, and `status` to the route) and
+reports `via: "daemon"` in JSON; if the daemon is down it writes vault-first directly and
+reports `via: "direct"`. A daemon that is up but rejects the write fails loudly instead of
+falling back, because a failed response after a successful write would double-write. Thread
+refs are resolved with a read-only connection. The other curation commands still write
+directly; SQLite WAL serialises them, and the daemon is idle between requests, so this is
+the remaining step before the single-writer invariant is complete everywhere.

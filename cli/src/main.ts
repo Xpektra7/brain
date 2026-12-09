@@ -617,29 +617,55 @@ function printThreadLine(thread: ThreadRow, indent = ""): void {
   if (thread.outcome) console.log(`${indent}  outcome: ${thread.outcome}`);
 }
 
-function cmdAdd(): void {
+async function cmdAdd(): Promise<void> {
   const claim = positionals().join(" ").trim();
   if (!claim) {
     console.error('usage: brain add <claim> [--kind K] [--thread REF] [--confidence N] [--evidence TRACE]...');
     process.exit(1);
   }
+  const threadRef = flag("thread");
+  let threadId: string | null = null;
+  if (threadRef) {
+    const read = openRead();
+    try {
+      threadId = resolveThread(read, threadRef);
+    } finally {
+      read.close();
+    }
+  }
+  const payload = {
+    claim,
+    kind: flag("kind") ?? "fact",
+    subjectId: flag("subject") ?? null,
+    predicate: flag("predicate") ?? null,
+    objectText: flag("object") ?? null,
+    confidence: num("confidence"),
+    origin: flag("origin") ?? "stated",
+    polarity: flag("polarity") ?? "positive",
+    status: flag("status") ?? "active",
+    threadId,
+    evidence: multi("evidence"),
+  };
+  if (await daemonHealth()) {
+    const response = await daemonFetch("/v1/engram", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!response || !response.ok) {
+      const detail = response ? await response.text() : "daemon is unreachable";
+      throw new Error(`daemon refused add: ${detail}`);
+    }
+    const result = (await response.json()) as { id: string; created: boolean; evidence: string[] };
+    if (jsonOut({ ...result, via: "daemon" })) return;
+    console.log(`${result.created ? "added" : "exists"} ${result.id}`);
+    console.log(`evidence ${result.evidence.join(", ")}`);
+    return;
+  }
   const db = openBrain();
   try {
-    const threadRef = flag("thread");
-    const result = addEngram(db, {
-      claim,
-      kind: flag("kind"),
-      subjectId: flag("subject") ?? null,
-      predicate: flag("predicate") ?? null,
-      objectText: flag("object") ?? null,
-      confidence: num("confidence"),
-      origin: flag("origin") ?? "stated",
-      polarity: flag("polarity") ?? "positive",
-      status: flag("status") ?? "active",
-      threadId: threadRef ? resolveThread(db, threadRef) : null,
-      evidence: multi("evidence"),
-    }, openVault());
-    if (jsonOut(result)) return;
+    const result = addEngram(db, payload, openVault());
+    if (jsonOut({ ...result, via: "direct" })) return;
     console.log(`${result.created ? "added" : "exists"} ${result.id}`);
     console.log(`evidence ${result.evidence.join(", ")}`);
   } finally {
@@ -1818,7 +1844,7 @@ switch (command) {
     cmdBackup();
     break;
   case "add":
-    cmdAdd();
+    await cmdAdd();
     break;
   case "extract":
     await cmdExtract();
