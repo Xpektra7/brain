@@ -35,6 +35,7 @@ export {
   addEngram,
   addCoreEntry,
   addCoreLink,
+  attachEngramThread,
   getEngram,
   findEngram,
   listEngrams,

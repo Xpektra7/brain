@@ -8,6 +8,7 @@ import { upsertTrace } from "./trace.js";
 import {
   addCoreEntry,
   addEngram,
+  attachEngramThread,
   findEngram,
   getEngram,
   listCoreEntries,
@@ -469,6 +470,33 @@ test("re-adding a known claim keeps vault and index updated_at aligned", async (
     const row = getEngram(db, first.id)!;
     expect(row.updated_at).toBeGreaterThan(row.created_at);
     expect(vaultDrift(db, vault).inSync).toBe(true);
+    db.close();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("adopting an existing engram into a thread updates the vault and context", () => {
+  const home = mkdtempSync("/tmp/opencode/brain-adopt-");
+  try {
+    initVault(home);
+    const db = openBrain(home);
+    const vault = openVault(home);
+    const thread = createThread(db, { title: "PayProof", slug: "payproof" }, vault).thread;
+    const engram = addEngram(db, { claim: "User is building PayProof", predicate: "building", objectText: "PayProof" }, vault);
+
+    const result = attachEngramThread(db, engram.id.slice(0, 8), thread.id, vault);
+    expect(result.changed).toBe(true);
+    expect(result.previous).toBeNull();
+    expect(getEngram(db, engram.id)?.thread_id).toBe(thread.id);
+    expect(vaultDrift(db, vault).inSync).toBe(true);
+
+    const context = threadContext(db, thread.id);
+    expect(context.engrams.map((row) => row.id)).toContain(engram.id);
+
+    const again = attachEngramThread(db, engram.id, thread.id, vault);
+    expect(again.changed).toBe(false);
+    expect(() => attachEngramThread(db, "eng_missing", thread.id, vault)).toThrow("unknown engram");
     db.close();
   } finally {
     rmSync(home, { recursive: true, force: true });

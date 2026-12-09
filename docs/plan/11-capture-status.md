@@ -370,3 +370,17 @@ warnings.
 `brain mcp-config` prints the OpenCode `mcp.servers.brain` entry with the absolute Bun and
 CLI paths, so wiring the server into `opencode.json` is a copy-paste. The entry is not
 written into the live config automatically.
+
+## Adopting existing engrams into a thread (2026-12-08)
+
+Extraction creates engrams but no structure. `brain thread adopt <ref> <engram-id>...
+| --query TEXT [--limit N]` attaches existing engrams to a thread without re-extracting
+them. It accepts explicit ids/prefixes, or adopts the engram hits for a full-text query.
+Already-attached engrams are reported as unchanged, so the command is idempotent. The
+engram's `thread_id` is rewritten in the vault before the index, `updated_at` moves with
+it, and `brain thread show` then lists the adopted engrams. `brain reindex --check` stays
+in sync.
+
+This is the manual bridge between phase 1 (threads) and phase 3 (extraction) until entity
+resolution and automatic thread assignment exist. It lets a user turn a search like
+"PayProof" into a real thread immediately.

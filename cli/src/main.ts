@@ -7,6 +7,7 @@ import { Database } from "bun:sqlite";
 import {
   addCoreEntry,
   addCoreLink,
+  attachEngramThread,
   addEngram,
   backup,
   brainHome,
@@ -89,6 +90,7 @@ const VALUE_FLAGS = new Set([
   "model",
   "batch",
   "ingest-every",
+  "query",
 ]);
 
 function positionals(): string[] {
@@ -874,6 +876,37 @@ function cmdThread(): void {
       return;
     }
 
+    if (sub === "adopt") {
+      const thread = findThread(db, ref);
+      if (!thread) throw new Error(`unknown thread: ${ref}`);
+      const query = flag("query");
+      const limit = flag("limit") ? Number(flag("limit")) : 20;
+      const ids = new Set<string>();
+      if (query) {
+        for (const hit of searchMemory(db, query, { kind: "engram", limit })) {
+          if (hit.type === "engram") ids.add(hit.id);
+        }
+      }
+      for (const id of parts.slice(2)) ids.add(id);
+      if (ids.size === 0) {
+        console.error("usage: brain thread adopt <ref> <engram-id>... | --query TEXT [--limit N]");
+        process.exit(1);
+      }
+      const vault = openVault();
+      const adopted: string[] = [];
+      const unchanged: string[] = [];
+      for (const id of ids) {
+        const result = attachEngramThread(db, id, thread.id, vault);
+        if (result.changed) adopted.push(result.id);
+        else unchanged.push(result.id);
+      }
+      const report = { thread: thread.id, adopted, unchanged };
+      if (jsonOut(report)) return;
+      console.log(`${thread.slug}: adopted ${adopted.length}, already there ${unchanged.length}`);
+      for (const id of adopted) console.log(`  + ${id}`);
+      return;
+    }
+
     console.error(`unknown thread command: ${sub}`);
     process.exit(1);
   } finally {
@@ -1507,6 +1540,7 @@ usage:
   brain thread show <ref> [--depth N] [--json]
   brain thread set <ref> [--status S] [--next A] [--outcome O] [--reason R] [--json]
   brain thread link <ref> <produced|depends_on|about|supersedes> <target-id>
+  brain thread adopt <ref> <engram-id>... | --query TEXT [--limit N]
   brain decision add <statement> [--thread REF] [--rationale R] [--alternative A]... [--evidence TRACE]... [--json]
   brain decision list [--thread REF] [--status S] [--json]
   brain decision reverse <id> [--by REPLACEMENT]

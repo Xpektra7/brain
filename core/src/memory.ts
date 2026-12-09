@@ -294,6 +294,25 @@ export function setEngramStatus(
   return row;
 }
 
+export function attachEngramThread(
+  db: BrainDb,
+  ref: string,
+  threadId: string,
+  vault?: Vault | null,
+): { id: string; changed: boolean; previous: string | null } {
+  const engram = findEngram(db, ref);
+  if (!engram) throw new Error(`unknown engram: ${ref}`);
+  if (engram.thread_id === threadId) return { id: engram.id, changed: false, previous: engram.thread_id };
+  const updated = { ...engram, thread_id: threadId, updated_at: Date.now() };
+  if (vault) writeEngramVault(vault, updated, engram.evidence);
+  db.prepare("UPDATE engram SET thread_id = ?, updated_at = ? WHERE id = ?").run(
+    threadId,
+    updated.updated_at,
+    engram.id,
+  );
+  return { id: engram.id, changed: true, previous: engram.thread_id };
+}
+
 export interface CoreInput {
   section: string;
   content: string;
