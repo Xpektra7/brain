@@ -16,6 +16,18 @@ import { Database } from "bun:sqlite";
 import {
   addCoreEntry,
   addCoreLink,
+  addEntityAlias,
+  createEntity,
+  entityAliases,
+  entityEngrams,
+  entityMentions,
+  findEntity,
+  linkEngramEntity,
+  listEntities,
+  mergeEntity,
+  resolveEntity,
+  scanEntityMentions,
+  unmergeEntity,
   attachEngramThread,
   addEngram,
   backup,
@@ -108,6 +120,11 @@ const VALUE_FLAGS = new Set([
   "query",
   "min-confidence",
   "claim",
+  "type",
+  "summary",
+  "alias",
+  "as",
+  "source",
 ]);
 
 function positionals(): string[] {
@@ -1159,6 +1176,172 @@ function opencodeConfigPath(): string {
   return process.env.OPENCODE_CONFIG ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "opencode", "opencode.json");
 }
 
+function cmdEntity(): void {
+  const parts = positionals();
+  const sub = parts[0] ?? "list";
+  const db = sub === "list" || sub === "show" ? openRead() : openBrain();
+  try {
+    if (sub === "add") {
+      const name = parts.slice(1).join(" ").trim();
+      if (!name) {
+        console.error(
+          "usage: brain entity add <name> [--type T] [--summary S] [--alias A]... [--new] [--json]",
+        );
+        process.exit(1);
+      }
+      const vault = initVault(brainHome());
+      const type = flag("type") ?? "person";
+      const result = createEntity(
+        db,
+        { type, canonicalName: name, summary: flag("summary") ?? null, fresh: has("new") },
+        vault,
+      );
+      const aliases: string[] = [];
+      for (const alias of multi("alias")) {
+        addEntityAlias(db, result.id, alias, { source: "manual" }, vault);
+        aliases.push(alias);
+      }
+      if (jsonOut({ ...result, type, aliases })) return;
+      console.log(`${result.created ? "added" : "exists"} ${result.id}`);
+      console.log(`${type} ${name}`);
+      if (aliases.length > 0) console.log(`aliases ${aliases.join(", ")}`);
+      return;
+    }
+
+    if (sub === "list") {
+      const status = flag("status");
+      const rows = listEntities(db, {
+        type: flag("type"),
+        status: status === "all" ? undefined : status ?? "active",
+        limit: flag("limit") ? Number(flag("limit")) : 50,
+      });
+      if (jsonOut(rows)) return;
+      if (rows.length === 0) {
+        console.log("no entities");
+        return;
+      }
+      for (const row of rows) {
+        const merged = row.merged_into ? ` -> ${row.merged_into}` : "";
+        console.log(`${row.id}  [${row.type}/${row.status}] ${row.canonical_name}${merged}`);
+        const aliases = entityAliases(db, row.id);
+        if (aliases.length > 0) console.log(`  aliases: ${aliases.join(", ")}`);
+        if (row.mention_count > 0) console.log(`  mentions: ${row.mention_count}`);
+      }
+      return;
+    }
+
+    if (sub === "show") {
+      const ref = parts[1];
+      if (!ref) {
+        console.error("usage: brain entity show <ref> [--json]");
+        process.exit(1);
+      }
+      const entity = findEntity(db, ref);
+      if (!entity) throw new Error(`unknown entity: ${ref}`);
+      const survivor = entity.status === "merged" ? resolveEntity(db, ref) : entity;
+      const aliases = entityAliases(db, entity.id);
+      const engrams = entityEngrams(db, entity.id, flag("limit") ? Number(flag("limit")) : 50);
+      const mentions = entityMentions(db, entity.id, flag("limit") ? Number(flag("limit")) : 20);
+      if (jsonOut({ entity, survivor, aliases, engrams, mentions })) return;
+      console.log(`${entity.id}  ${entity.type}  ${entity.canonical_name}`);
+      console.log(`status      ${entity.status}${entity.merged_into ? ` -> ${survivor.id} ${survivor.canonical_name}` : ""}`);
+      if (entity.summary) console.log(`summary     ${entity.summary}`);
+      if (aliases.length > 0) console.log(`aliases     ${aliases.join(", ")}`);
+      console.log(`mentions    ${entity.mention_count}${mentions.length > 0 ? ` (${mentions.length} shown)` : ""}`);
+      if (engrams.length > 0) {
+        console.log("engrams");
+        for (const engram of engrams) {
+          console.log(`  ${String(engram.id)}  ${String(engram.claim)}`);
+        }
+      }
+      return;
+    }
+
+    if (sub === "alias") {
+      const ref = parts[1];
+      const alias = parts.slice(2).join(" ").trim();
+      if (!ref || !alias) {
+        console.error("usage: brain entity alias <ref> <alias> [--source S] [--json]");
+        process.exit(1);
+      }
+      const result = addEntityAlias(
+        db,
+        ref,
+        alias,
+        { source: flag("source") ?? "manual" },
+        initVault(brainHome()),
+      );
+      if (jsonOut({ entity: result.entity.id, alias, created: result.created })) return;
+      console.log(`${result.created ? "added" : "exists"} alias "${alias}" on ${result.entity.id}`);
+      return;
+    }
+
+    if (sub === "merge") {
+      const source = parts[1];
+      const target = parts[2];
+      if (!source || !target) {
+        console.error("usage: brain entity merge <source> <target> [--json]");
+        process.exit(1);
+      }
+      const result = mergeEntity(db, source, target, initVault(brainHome()));
+      if (jsonOut(result)) return;
+      console.log(`merged ${result.source.id} into ${result.target.id} (${result.target.canonical_name})`);
+      return;
+    }
+
+    if (sub === "unmerge") {
+      const ref = parts[1];
+      if (!ref) {
+        console.error("usage: brain entity unmerge <ref> [--json]");
+        process.exit(1);
+      }
+      const row = unmergeEntity(db, ref, initVault(brainHome()));
+      if (jsonOut(row)) return;
+      console.log(`${row.id} active`);
+      return;
+    }
+
+    if (sub === "link") {
+      const ref = parts[1];
+      const engramRef = parts[2];
+      if (!ref || !engramRef) {
+        console.error("usage: brain entity link <ref> <engram-id> [--as subject|object] [--json]");
+        process.exit(1);
+      }
+      const role = flag("as") ?? "subject";
+      if (role !== "subject" && role !== "object") throw new Error("--as must be subject or object");
+      const result = linkEngramEntity(db, engramRef, ref, role, initVault(brainHome()));
+      if (jsonOut({ ...result, role })) return;
+      console.log(`linked ${result.engramId} to ${result.entityId} as ${role}`);
+      return;
+    }
+
+    if (sub === "scan") {
+      const ref = parts[1] ?? null;
+      const report = scanEntityMentions(db, ref, {
+        limit: flag("limit") ? Number(flag("limit")) : 5000,
+      });
+      if (jsonOut(report)) return;
+      console.log(`entities    ${report.entities}`);
+      console.log(`traces      ${report.traces}`);
+      console.log(`mentions    ${report.mentions} new`);
+      return;
+    }
+
+    console.error("usage: brain entity add <name> [--type T] [--summary S] [--alias A]... [--new] [--json]");
+    console.error("       brain entity list [--type T] [--status S|all] [--limit N] [--json]");
+    console.error("       brain entity show <ref> [--json]");
+    console.error("       brain entity alias <ref> <alias> [--source S] [--json]");
+    console.error("       brain entity merge <source> <target> [--json]");
+    console.error("       brain entity unmerge <ref> [--json]");
+    console.error("       brain entity link <ref> <engram-id> [--as subject|object] [--json]");
+    console.error("       brain entity scan [ref] [--limit N] [--json]");
+    process.exit(1);
+  } finally {
+    db.close();
+  }
+}
+
 function cmdMcpConfig(): void {
   const entry = {
     type: "local",
@@ -1351,6 +1534,7 @@ function cmdReindex(): void {
     if (jsonOut(report)) return;
     console.log(`vault       ${vault.root}`);
     console.log(`files       ${report.files}`);
+    console.log(`entities    ${report.entities} (${report.entityAliases} aliases, ${report.entitiesRemoved} removed)`);
     console.log(`threads     ${report.threads} (${report.threadLinks} links)`);
     console.log(`engrams     ${report.engrams} (${report.evidence} evidence links)`);
     console.log(`decisions   ${report.decisions}`);
@@ -1364,10 +1548,10 @@ function cmdReindex(): void {
 function printDrift(drift: ReturnType<typeof vaultDrift>): void {
   console.log(`files       ${drift.files}`);
   console.log(
-    `vault       ${drift.vault.threads} threads, ${drift.vault.engrams} engrams, ${drift.vault.decisions} decisions, ${drift.vault.core} core`,
+    `vault       ${drift.vault.entities} entities, ${drift.vault.threads} threads, ${drift.vault.engrams} engrams, ${drift.vault.decisions} decisions, ${drift.vault.core} core`,
   );
   console.log(
-    `index       ${drift.index.threads} threads, ${drift.index.engrams} engrams, ${drift.index.decisions} decisions, ${drift.index.core} core`,
+    `index       ${drift.index.entities} entities, ${drift.index.threads} threads, ${drift.index.engrams} engrams, ${drift.index.decisions} decisions, ${drift.index.core} core`,
   );
   console.log(`drift       ${drift.inSync ? "none" : "detected"}`);
   for (const id of drift.missingInIndex.slice(0, 10)) console.log(`  missing in index  ${id}`);
@@ -1766,6 +1950,14 @@ usage:
   brain engram restore <id> [--json]
   brain extract --rules|--llm [--limit N] [--batch N] [--model M] [--trace ID] [--thread REF] [--dry-run] [--force] [--json]
   brain consolidate [--dry-run] [--json]
+  brain entity add <name> [--type T] [--summary S] [--alias A]... [--new] [--json]
+  brain entity list [--type T] [--status S|all] [--limit N] [--json]
+  brain entity show <ref> [--json]
+  brain entity alias <ref> <alias> [--source S] [--json]
+  brain entity merge <source> <target> [--json]
+  brain entity unmerge <ref> [--json]
+  brain entity link <ref> <engram-id> [--as subject|object] [--json]
+  brain entity scan [ref] [--limit N] [--json]
   brain core [--section S] [--json]
   brain core add <content> --section S [--label NAME] [--pinned] [--evidence ENGRAM]... [--json]
   brain core promote <engram-id> [--section S] [--label NAME] [--pinned] [--json]
@@ -1863,6 +2055,9 @@ switch (command) {
     break;
   case "unit":
     cmdUnit();
+    break;
+  case "entity":
+    cmdEntity();
     break;
   case "core":
     cmdCore();

@@ -9,6 +9,9 @@ export interface ReindexReport {
   core: number;
   coreLinks: number;
   threadLinks: number;
+  entities: number;
+  entityAliases: number;
+  entitiesRemoved: number;
   files: number;
 }
 
@@ -64,6 +67,19 @@ export interface EngramRecord {
   evidence: string[];
 }
 
+export interface EntityRecord {
+  path: string;
+  id: string;
+  type: string;
+  canonical_name: string;
+  normalized: string;
+  summary: string | null;
+  status: string;
+  merged_into: string | null;
+  first_seen: number | null;
+  aliases: string[];
+}
+
 export interface DecisionRecord {
   path: string;
   id: string;
@@ -100,6 +116,7 @@ export interface CoreRecord {
 
 export interface VaultRecords {
   files: number;
+  entities: EntityRecord[];
   threads: ThreadRecord[];
   engrams: EngramRecord[];
   decisions: DecisionRecord[];
@@ -108,8 +125,8 @@ export interface VaultRecords {
 
 export interface DriftReport {
   files: number;
-  vault: { threads: number; engrams: number; decisions: number; core: number };
-  index: { threads: number; engrams: number; decisions: number; core: number };
+  vault: { entities: number; threads: number; engrams: number; decisions: number; core: number };
+  index: { entities: number; threads: number; engrams: number; decisions: number; core: number };
   inSync: boolean;
   missingInIndex: string[];
   missingInVault: string[];
@@ -162,12 +179,41 @@ function tableCount(db: BrainDb, table: string): number {
   return (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
 }
 
+function normalizeName(text: string): string {
+  return text.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
 export function readVaultRecords(vault: Vault): VaultRecords {
+  const entityFiles = listMarkdown(vault, "entities");
   const threadFiles = listMarkdown(vault, "threads");
   const engramFiles = listMarkdown(vault, "engrams");
   const decisionFiles = listMarkdown(vault, "decisions");
   const coreFiles = listMarkdown(vault, "core");
-  const files = threadFiles.length + engramFiles.length + decisionFiles.length + coreFiles.length;
+  const files =
+    entityFiles.length + threadFiles.length + engramFiles.length + decisionFiles.length + coreFiles.length;
+
+  const entities = entityFiles.map((path) => {
+    const { fields, body } = readMarkdown(vault, path);
+    const canonical = str(fields, "canonical_name");
+    const summary = bodyOf(body).trim();
+    return {
+      path,
+      id: str(fields, "id"),
+      type: str(fields, "type"),
+      canonical_name: canonical,
+      normalized: str(fields, "normalized", normalizeName(canonical)),
+      summary: summary.length > 0 ? summary : null,
+      status: str(fields, "status", "active"),
+      merged_into: optStr(fields, "merged_into"),
+      first_seen: num(fields, "first_seen"),
+      aliases: arr(fields, "aliases"),
+    };
+  });
+  for (const entity of entities) {
+    if (!entity.id || !entity.type || !entity.canonical_name) {
+      throw new Error(`entity ${entity.path} is missing id, type, or canonical_name`);
+    }
+  }
 
   const engrams = engramFiles.map((path) => {
     const { fields, body } = readMarkdown(vault, path);
@@ -286,7 +332,7 @@ export function readVaultRecords(vault: Vault): VaultRecords {
     };
   });
 
-  return { files, threads, engrams, decisions, core };
+  return { files, entities, threads, engrams, decisions, core };
 }
 
 export function reindexFromVault(
@@ -295,9 +341,10 @@ export function reindexFromVault(
   options: { force?: boolean } = {},
 ): ReindexReport {
   const records = readVaultRecords(vault);
-  const { threads, engrams, decisions, core, files } = records;
+  const { entities, threads, engrams, decisions, core, files } = records;
 
   const indexed =
+    tableCount(db, "entity") +
     tableCount(db, "thread") +
     tableCount(db, "engram") +
     tableCount(db, "decision") +
@@ -316,6 +363,9 @@ export function reindexFromVault(
     core: 0,
     coreLinks: 0,
     threadLinks: 0,
+    entities: 0,
+    entityAliases: 0,
+    entitiesRemoved: 0,
     files,
   };
 
@@ -346,6 +396,62 @@ export function reindexFromVault(
       DELETE FROM core_entry;
       DELETE FROM thread;
     `);
+
+    const upsertEntity = db.prepare(
+      `INSERT INTO entity (
+         id, type, canonical_name, normalized, summary, status, merged_into,
+         first_seen, last_seen, mention_count, salience
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL)
+       ON CONFLICT(id) DO UPDATE SET
+         type = excluded.type,
+         canonical_name = excluded.canonical_name,
+         normalized = excluded.normalized,
+         summary = excluded.summary,
+         status = excluded.status,
+         merged_into = excluded.merged_into,
+         first_seen = excluded.first_seen`,
+    );
+    const deleteAliases = db.prepare("DELETE FROM entity_alias WHERE entity_id = ?");
+    const insertAlias = db.prepare(
+      `INSERT OR IGNORE INTO entity_alias (entity_id, alias, normalized, source, confidence, created_at)
+       VALUES (?, ?, ?, 'vault', 1, ?)`,
+    );
+    for (const entity of entities) {
+      upsertEntity.run(
+        entity.id,
+        entity.type,
+        entity.canonical_name,
+        entity.normalized,
+        entity.summary,
+        entity.status,
+        entity.merged_into,
+        entity.first_seen,
+      );
+      deleteAliases.run(entity.id);
+      for (const alias of entity.aliases) {
+        insertAlias.run(entity.id, alias, normalizeName(alias), Date.now());
+        report.entityAliases += 1;
+      }
+      report.entities += 1;
+    }
+
+    const vaultIds = new Set(entities.map((entity) => entity.id));
+    for (const row of db.prepare("SELECT id FROM entity").all() as Array<{ id: string }>) {
+      if (vaultIds.has(row.id)) continue;
+      const refs = db
+        .prepare(
+          `SELECT (
+             (SELECT COUNT(*) FROM entity_mention WHERE entity_id = ?) +
+             (SELECT COUNT(*) FROM engram WHERE subject_id = ? OR object_id = ?) +
+             (SELECT COUNT(*) FROM entity_link WHERE left_id = ? OR right_id = ?)
+           ) AS n`,
+        )
+        .get(row.id, row.id, row.id, row.id, row.id) as { n: number };
+      if (refs.n > 0) continue;
+      db.prepare("DELETE FROM entity_alias WHERE entity_id = ?").run(row.id);
+      db.prepare("DELETE FROM entity WHERE id = ?").run(row.id);
+      report.entitiesRemoved += 1;
+    }
 
     const insertThread = db.prepare(
       `INSERT INTO thread (
@@ -539,6 +645,44 @@ export function vaultDrift(db: BrainDb, vault: Vault): DriftReport {
   const mismatched: DriftReport["mismatched"] = [];
   const missingEvidence: string[] = [];
 
+  const entityRows = new Map(
+    (db.prepare("SELECT * FROM entity").all() as Array<Record<string, unknown>>).map((row) => [
+      String(row.id),
+      row,
+    ]),
+  );
+  const aliasRows = new Map<string, Set<string>>();
+  for (const row of db.prepare("SELECT entity_id, normalized FROM entity_alias").all() as Array<
+    Record<string, unknown>
+  >) {
+    const id = String(row.entity_id);
+    if (!aliasRows.has(id)) aliasRows.set(id, new Set());
+    aliasRows.get(id)!.add(String(row.normalized));
+  }
+  for (const entity of records.entities) {
+    const row = entityRows.get(entity.id);
+    if (!row) {
+      missingInIndex.push(`entity:${entity.id}`);
+      continue;
+    }
+    const drift = fieldDrift("entity", entity.id, entity as unknown as Record<string, unknown>, row, [
+      "type",
+      "canonical_name",
+      "normalized",
+      "summary",
+      "status",
+      "merged_into",
+      "first_seen",
+    ]);
+    const expectedAliases = new Set(entity.aliases.map((alias) => normalizeName(alias)));
+    const actualAliases = aliasRows.get(entity.id) ?? new Set<string>();
+    const fields = drift?.fields ?? [];
+    if (setDiff(expectedAliases, actualAliases)) fields.push("aliases");
+    if (fields.length > 0) mismatched.push({ kind: "entity", id: entity.id, fields });
+    entityRows.delete(entity.id);
+  }
+  for (const id of entityRows.keys()) missingInVault.push(`entity:${id}`);
+
   const threadRows = new Map(
     (db.prepare("SELECT * FROM thread").all() as Array<Record<string, unknown>>).map((row) => [
       String(row.id),
@@ -721,6 +865,7 @@ export function vaultDrift(db: BrainDb, vault: Vault): DriftReport {
   for (const id of coreRows.keys()) missingInVault.push(`core:${id}`);
 
   const index = {
+    entities: (db.prepare("SELECT COUNT(*) AS n FROM entity").get() as { n: number }).n,
     threads: (db.prepare("SELECT COUNT(*) AS n FROM thread").get() as { n: number }).n,
     engrams: (db.prepare("SELECT COUNT(*) AS n FROM engram").get() as { n: number }).n,
     decisions: (db.prepare("SELECT COUNT(*) AS n FROM decision").get() as { n: number }).n,
@@ -730,6 +875,7 @@ export function vaultDrift(db: BrainDb, vault: Vault): DriftReport {
   return {
     files: records.files,
     vault: {
+      entities: records.entities.length,
       threads: records.threads.length,
       engrams: records.engrams.length,
       decisions: records.decisions.length,

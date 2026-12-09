@@ -8,7 +8,7 @@ why; this file covers how to work in the code.
 
 ### Layout
 
-- `core/src/` — schema, vault, spool, memory, extraction, search, questions, daemon helpers
+- `core/src/` — schema, vault, spool, memory, entities, extraction, search, questions, daemon helpers
 - `cli/src/main.ts` — every CLI command
 - `cli/src/braind.ts` — single-writer daemon (unix socket + HTTP)
 - `cli/src/mcp.ts` — stdio JSON-RPC MCP server
@@ -36,7 +36,10 @@ why; this file covers how to work in the code.
 5. **No pronoun or anaphora guessing.** Only explicit text is extracted.
 6. **Single writer.** All writes go through `braind` while it is running. CLI and MCP fall
    back to direct vault-first writes only when the daemon is down.
-7. **Schema migrations are numbered and transactional.** Read-only opens allow older
+7. **Entity identity is vault-canonical; mentions are derived.** Merges set `merged_into`
+   and move no rows, so unmerge is exact. `reindex` upserts entity identity before engrams
+   and preserves mention counters.
+8. **Schema migrations are numbered and transactional.** Read-only opens allow older
    schemas; writable opens back up before migrating. `SCHEMA_VERSION` is in
    `core/src/schema.ts`.
 8. **Spool records are fsynced before applying** and replay is idempotent. Malformed files

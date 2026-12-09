@@ -131,6 +131,26 @@ export {
   type CoreSyncReport,
 } from "./coresync.js";
 export {
+  addEntityAlias,
+  createEntity,
+  entityAliases,
+  entityEngrams,
+  entityMentions,
+  findEntity,
+  getEntity,
+  linkEngramEntity,
+  listEntities,
+  mergeEntity,
+  normalizeEntity,
+  resolveEntity,
+  scanEntityMentions,
+  unmergeEntity,
+  writeEntityVault,
+  type EntityAliasRow,
+  type EntityMentionRow,
+  type EntityRow,
+} from "./entities.js";
+export {
   answerQuestion,
   dismissQuestion,
   findQuestion,

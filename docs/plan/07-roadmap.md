@@ -74,6 +74,12 @@ worth re-learning.
 
 ## Phase 2 — Identity
 
+Status (2026-12-09): the manual foundation is live — `entity` add/list/show/alias/merge/
+unmerge/link/scan, vault-canonical identity and aliases, derived mentions, and reversible
+merges that move no rows. Automatic entity creation at bank time, capitalised-span
+candidate generation, `entity_candidate`/`brain review`, entity links beyond manual
+subject/object assignment, and session-local binding are still open.
+
 Deliverables:
 
 - Entity creation at bank time, gazetteer + regex + capitalised-span matching.

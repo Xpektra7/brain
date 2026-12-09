@@ -127,6 +127,18 @@ bun run brain question answer <id> "Lagos" --promote
 bun run brain question dismiss <id> --reason "stale"
 ```
 
+Entities carry people, projects, organisations, and places. Identity and aliases live in the
+vault, and merges are reversible without moving rows:
+
+```sh
+bun run brain entity add "Deborah Fashidah" --type person --alias Deborah --summary "Design lead"
+bun run brain entity add PayProof --type project
+bun run brain entity link PayProof <engram-id> --as object
+bun run brain entity scan              # find known names in conversation text
+bun run brain entity merge <source> <target>
+bun run brain entity unmerge <source>
+```
+
 Threads and decisions are first-class:
 
 ```sh
@@ -165,11 +177,12 @@ Set `BRAIN_HOME` to use a different directory (tests and scratch brains do this)
 Working and verified on live data: schema v6, OpenCode import/ingest, FTS search, vault
 writes and reindex, manual engrams/threads/decisions, daemon + spool, rule and LLM
 extraction, exact-claim consolidation, core seeding and promotion, question answering and
-contradiction resolution, MCP server, systemd unit generation, drift canary, and backups.
+contradiction resolution, manual entities with aliases and reversible merges, MCP server,
+systemd unit generation, drift canary, and backups.
 
-Not implemented yet: the entity/alias layer (phase 2), automatic core demotion, fuzzy
-consolidation, encrypted `age` export, and the OpenCode plugin capture spike (deferred until
-it can run in a sandbox). See [`docs/plan/07-roadmap.md`](docs/plan/07-roadmap.md) for the
+Not implemented yet: automatic entity creation at bank time and soft-match candidates,
+automatic core demotion, fuzzy consolidation, encrypted `age` export, and the OpenCode
+plugin capture spike (deferred until it can run in a sandbox). See [`docs/plan/07-roadmap.md`](docs/plan/07-roadmap.md) for the
 phase-by-phase state.
 
 ## Development

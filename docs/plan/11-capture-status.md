@@ -464,3 +464,33 @@ falling back, because a failed response after a successful write would double-wr
 refs are resolved with a read-only connection. The other curation commands still write
 directly; SQLite WAL serialises them, and the daemon is idle between requests, so this is
 the remaining step before the single-writer invariant is complete everywhere.
+
+## Entities: identity, aliases, and reversible merges (2026-12-09)
+
+The entity layer now has a manual surface:
+
+- `brain entity add <name> [--type person|project|organisation|place|...] [--alias A]... [--summary S] [--new]`
+- `brain entity list|show`
+- `brain entity alias <ref> <alias>`
+- `brain entity merge <source> <target>` and `unmerge`
+- `brain entity link <ref> <engram-id> [--as subject|object]`
+- `brain entity scan [ref]` — finds known names/aliases in conversation user text
+
+Identity and aliases are vault-canonical: `entities/<type>/<id>.md` stores the canonical name,
+normalized name, type, summary, status, `merged_into`, first-seen, and aliases. `reindex`
+upserts those fields before engrams, rebuilds aliases, and removes an unreferenced entity
+whose file disappeared (referenced entities are kept and reported as drift). Mention counters
+and `entity_mention` rows are derived index state, not vault fields; reindex preserves them.
+
+Merges move no rows. The loser becomes `status = 'merged'` with `merged_into = winner`, lookups
+follow the chain, and `unmerge` clears the two fields. That makes "merge then unmerge restores
+the exact original state" true by construction. `entity add` reuses one exact active
+`type + name` match, refuses to guess between several, and `--new` creates a distinct entity
+for the genuinely-two-Deborahs case. An alias that collides with another entity's name or
+alias is refused.
+
+`entity scan` matches the entity's canonical name and aliases with Unicode-aware word
+boundaries, keeps the longest non-overlapping match, scans only conversation user text, and is
+idempotent. It does not discover new entities from capitalised spans, does not resolve
+pronouns, and does not auto-merge soft matches. Candidate generation, bank-time entity
+creation, and `brain review` remain open phase-2 work.
