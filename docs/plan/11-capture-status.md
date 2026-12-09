@@ -377,8 +377,12 @@ evidence links. After `sync`, `reindex --check` reported zero drift and `doctor`
 warnings.
 
 `brain mcp-config` prints the OpenCode `mcp.servers.brain` entry with the absolute Bun and
-CLI paths, so wiring the server into `opencode.json` is a copy-paste. The entry is not
-written into the live config automatically.
+CLI paths. `brain mcp-config --write` merges it into `$OPENCODE_CONFIG` (default
+`~/.config/opencode/opencode.json`), keeps every other key, copies the previous file to a
+timestamped `.bak`, is idempotent when the entry already matches, and refuses to replace a
+different `brain` entry without `--force`. On 2026-12-09 the live config was wired with a
+backup; the server was verified from that exact command and a live `memory_search` returned
+PayProof engrams.
 
 ## Adopting existing engrams into a thread (2026-12-08)
 
@@ -431,3 +435,13 @@ Restart=on-failure
 enable, and check the unit, so installing the service stays an explicit user action. The
 unit is compatible with the on-demand CLI spawn: `brain start` sees the healthy daemon and
 does nothing, and a clean `brain stop` is not restarted by `Restart=on-failure`.
+
+## MCP wiring in the live OpenCode config (2026-12-09)
+
+`~/.config/opencode/opencode.json` now contains `mcp.servers.brain` pointing at
+`bun .../cli/src/main.ts mcp` with `BRAIN_HOME=/home/xpektra/.brain`. The previous config is
+kept next to it as `opencode.json.bak-20261209-014918`. The handwritten insertion was
+followed by the `--write` command above, which is the repeatable path: it merges instead of
+rewriting the file, preserves `$schema`, `autoupdate`, providers, and the other MCP servers,
+and it never touches the live config unless `--write` is passed. Restart OpenCode to load
+the server.

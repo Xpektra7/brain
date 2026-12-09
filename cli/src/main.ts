@@ -1,5 +1,14 @@
 #!/usr/bin/env bun
-import { existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -1109,6 +1118,10 @@ function cmdQuestion(): void {
   }
 }
 
+function opencodeConfigPath(): string {
+  return process.env.OPENCODE_CONFIG ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "opencode", "opencode.json");
+}
+
 function cmdMcpConfig(): void {
   const entry = {
     type: "local",
@@ -1116,6 +1129,44 @@ function cmdMcpConfig(): void {
     environment: { BRAIN_HOME: brainHome() },
     enabled: true,
   };
+  const target = opencodeConfigPath();
+  if (has("write")) {
+    let config: Record<string, unknown> = {};
+    if (existsSync(target)) {
+      try {
+        config = JSON.parse(readFileSync(target, "utf8")) as Record<string, unknown>;
+      } catch (error) {
+        throw new Error(`cannot parse ${target}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    const mcp = (
+      typeof config.mcp === "object" && config.mcp !== null ? config.mcp : (config.mcp = {})
+    ) as Record<string, unknown>;
+    const servers = (
+      typeof mcp.servers === "object" && mcp.servers !== null ? mcp.servers : (mcp.servers = {})
+    ) as Record<string, unknown>;
+    const current = servers.brain;
+    if (current && JSON.stringify(current) === JSON.stringify(entry)) {
+      if (jsonOut({ path: target, entry, written: false })) return;
+      console.log(`already configured in ${target}`);
+      return;
+    }
+    if (current && !has("force")) {
+      throw new Error(`${target} already has a different brain server; pass --force to replace it`);
+    }
+    if (existsSync(target)) {
+      const backup = `${target}.bak-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+      copyFileSync(target, backup);
+      console.log(`backup ${backup}`);
+    }
+    servers.brain = entry;
+    mkdirSync(join(target, ".."), { recursive: true });
+    writeFileSync(target, `${JSON.stringify(config, null, 2)}\n`);
+    if (jsonOut({ path: target, entry, written: true })) return;
+    console.log(`wrote ${target}`);
+    console.log("restart OpenCode to load the brain MCP server");
+    return;
+  }
   console.log(JSON.stringify({ mcp: { servers: { brain: entry } } }, null, 2));
 }
 
@@ -1695,7 +1746,7 @@ usage:
   brain decision reverse <id> [--by REPLACEMENT]
   brain brief [--thread REF] [--limit N] [--json]
   brain mcp
-  brain mcp-config
+  brain mcp-config [--write] [--force] [--json]
   brain unit [--install] [--force] [--ingest-every N] [--json]
   brain question list [--status open|answered|all] [--limit N] [--json]
   brain question answer <id> <text> [--promote] [--claim TEXT] [--json]
