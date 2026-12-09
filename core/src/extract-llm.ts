@@ -61,7 +61,24 @@ const ALLOWED_KINDS = new Set([
   "achievement",
   "relationship",
 ]);
-const FUNCTIONAL_PREDICATES = new Set(["name", "lives_in", "based_in", "from", "birthday", "age"]);
+const FUNCTIONAL_PREDICATES = new Set([
+  "name",
+  "full_name",
+  "lives_in",
+  "based_in",
+  "from",
+  "birthday",
+  "age",
+]);
+const PREDICATE_ALIASES: Record<string, string> = {
+  name_is: "name",
+  is_named: "name",
+  named: "name",
+  full_name_is: "full_name",
+  fullname: "full_name",
+  first_name_is: "first_name",
+  last_name_is: "last_name",
+};
 const PRONOUN =
   /\b(he|she|it|they|them|his|her|hers|their|theirs|this|that|these|those|here|there)\b/i;
 
@@ -70,6 +87,17 @@ interface TraceRow {
   user_text: string | null;
   assistant_text: string | null;
   started_at: number;
+}
+
+function normalizePredicate(raw: string): string | null {
+  const base = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 80);
+  if (!base) return null;
+  return PREDICATE_ALIASES[base] ?? base;
 }
 
 function clipText(text: string | null, max: number): string {
@@ -182,15 +210,7 @@ function validateFacts(value: unknown, traceIds: Set<string>): LlmFact[] {
       claim,
       kind,
       subject: subjectText,
-      predicate:
-        typeof row.predicate === "string"
-          ? row.predicate
-              .trim()
-              .toLowerCase()
-              .replace(/[^a-z0-9]+/g, "_")
-              .replace(/^_+|_+$/g, "")
-              .slice(0, 80) || null
-          : null,
+      predicate: typeof row.predicate === "string" ? normalizePredicate(row.predicate) : null,
       object: typeof row.object === "string" ? row.object.trim().slice(0, 400) : null,
       event_at: typeof row.event_at === "string" ? row.event_at : null,
       confidence: Math.min(1, Math.max(0, confidence)),

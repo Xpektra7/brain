@@ -189,6 +189,69 @@ test("llm extraction keeps contradictions disputed and asks a question", async (
   }
 });
 
+test("predicate aliases normalise and full-name contradictions are disputed", async () => {
+  const home = mkdtempSync("/tmp/opencode/brain-llm-fullname-");
+  let payload = "";
+  const server = Bun.serve({
+    port: 0,
+    async fetch() {
+      return new Response(
+        JSON.stringify({ model: "mock-model", choices: [{ message: { content: payload } }] }),
+        { headers: { "content-type": "application/json" } },
+      );
+    },
+  });
+  try {
+    const db = openBrain(home);
+    const first = turn(db, "t1", "My full name is Imran Majekodunmi Ogungbayi.", 1);
+    payload = response([
+      {
+        claim: "User's full name is Imran Majekodunmi Ogungbayi",
+        kind: "fact",
+        subject: "User",
+        predicate: "full_name_is",
+        object: "Imran Majekodunmi Ogungbayi",
+        event_at: null,
+        confidence: 0.9,
+        trace_id: first,
+      },
+    ]);
+    await extractLlm(db, null, { limit: 1, baseUrl: `http://localhost:${server.port}`, apiKey: "test", model: "mock" });
+
+    const second = turn(db, "t2", "It is Ogungbayi Imran Majekodunmi.", 2);
+    payload = response([
+      {
+        claim: "User's full name is Ogungbayi Imran Majekodunmi",
+        kind: "fact",
+        subject: "User",
+        predicate: "full_name",
+        object: "Ogungbayi Imran Majekodunmi",
+        event_at: null,
+        confidence: 0.9,
+        trace_id: second,
+      },
+    ]);
+    const report = await extractLlm(db, null, {
+      limit: 1,
+      baseUrl: `http://localhost:${server.port}`,
+      apiKey: "test",
+      model: "mock",
+    });
+    expect(report.disputed).toBe(1);
+    expect(report.questions).toBe(1);
+    const predicates = db
+      .prepare("SELECT DISTINCT predicate FROM engram WHERE claim LIKE '%full name%' ORDER BY predicate")
+      .all() as Array<{ predicate: string }>;
+    expect(predicates.map((row) => row.predicate)).toEqual(["full_name"]);
+    const question = db.prepare("SELECT * FROM question WHERE status = 'open'").get() as Record<string, unknown>;
+    expect(String(question.question)).toContain("Ogungbayi Imran Majekodunmi");
+    db.close();
+  } finally {
+    server.stop(true);
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("llm dry run calls the model but writes nothing", async () => {
   const home = mkdtempSync("/tmp/opencode/brain-llm-dry-");
   let calls = 0;

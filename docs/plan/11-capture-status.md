@@ -235,8 +235,10 @@ in `extraction_run` with the model, prompt version, counts, and errors. A failed
 its traces pending so a later run retries it. `--dry-run` calls the model and reports samples
 without writing.
 
-Contradictions are only raised for functional identity predicates (`name`, `lives_in`,
-`based_in`, `from`, `birthday`, `age`). The new engram is written with `status = 'disputed'`,
+Contradictions are only raised for functional identity predicates (`name`, `full_name`,
+`lives_in`, `based_in`, `from`, `birthday`, `age`). Predicate aliases such as `name_is`,
+`named`, and `full_name_is` are normalised before comparison, so model phrasing does not
+hide a conflict. The new engram is written with `status = 'disputed'`,
 the existing engram stays active, and an open `question` records both objects. Event and
 achievement predicates are allowed to repeat, so several awards or jobs do not become false
 contradictions. The LLM may also return ambiguity questions, which are stored as open
