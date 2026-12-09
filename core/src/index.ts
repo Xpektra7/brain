@@ -132,8 +132,12 @@ export {
 } from "./coresync.js";
 export {
   answerQuestion,
+  dismissQuestion,
   findQuestion,
   listQuestions,
+  resolveQuestion,
+  type AnswerResult,
+  type QuestionResolution,
   type QuestionRow,
 } from "./questions.js";
 export { searchEngrams, searchMemory, type MemoryHit, type SearchKind } from "./search.js";

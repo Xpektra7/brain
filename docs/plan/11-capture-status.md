@@ -256,13 +256,22 @@ temporal validity for changed facts, and a review UI for low-confidence extracti
 Open questions produced by extraction are reviewable from the CLI:
 
 - `brain question list [--status open|answered|all] [--limit N] [--json]`
-- `brain question answer <id|prefix> <text> [--json]`
+- `brain question answer <id|prefix> <text> [--promote] [--claim TEXT] [--json]`
+- `brain question dismiss <id|prefix> [--reason TEXT] [--json]`
 
 Answers are stored on the question row (`status = 'answered'`, `answer`, `answered_at`).
 The command refuses to answer an already-answered question and refuses an empty answer.
 `brain brief` continues to show the open-question count and the questions themselves.
-The answer is currently recorded only on the question; promoting an answer into a core
-identity entry or a resolved engram is a later step.
+
+`--promote` turns the answer into durable memory. For a contradiction question it loads
+the two target engrams, matches the answer against their claims/objects, activates the
+winner, and marks the other side `superseded` with `superseded_by` pointing at the winner.
+If the answer is a third value, it creates a new evidence-backed engram and retires both
+sides; the claim is derived from the target claim with the object replaced, unless
+`--claim` overrides it. If the answer is "both"/"neither"/"unknown", promotion refuses
+rather than guessing. The question is marked answered only after the engram writes, so a
+crash leaves the question open and a rerun is idempotent. `dismiss` closes noise without
+inventing a new belief.
 
 ## Promoting an engram into core (2026-12-08)
 

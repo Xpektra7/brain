@@ -34,6 +34,8 @@ import {
   listDecisions,
   listQuestions,
   answerQuestion,
+  dismissQuestion,
+  resolveQuestion,
   listEngrams,
   listThreads,
   openBrain,
@@ -96,6 +98,7 @@ const VALUE_FLAGS = new Set([
   "ingest-every",
   "query",
   "min-confidence",
+  "claim",
 ]);
 
 function positionals(): string[] {
@@ -1029,7 +1032,7 @@ function cmdDecision(): void {
 
 function cmdQuestion(): void {
   const sub = positionals()[0] ?? "list";
-  const db = sub === "answer" ? openBrain() : openRead();
+  const db = sub === "list" ? openRead() : openBrain();
   try {
     if (sub === "list") {
       const rows = listQuestions(db, {
@@ -1054,8 +1057,30 @@ function cmdQuestion(): void {
       const ref = positionals()[1];
       const text = positionals().slice(2).join(" ");
       if (!ref || !text) {
-        console.error("usage: brain question answer <id> <text>");
+        console.error(
+          "usage: brain question answer <id> <text> [--promote] [--claim TEXT] [--kind KIND] [--predicate P] [--object O] [--json]",
+        );
         process.exit(1);
+      }
+      if (has("promote")) {
+        const result = resolveQuestion(db, initVault(brainHome()), ref, text, {
+          claim: flag("claim"),
+          kind: flag("kind"),
+          predicate: flag("predicate"),
+          object: flag("object"),
+        });
+        if (jsonOut(result)) return;
+        console.log(`${result.question.id} answered`);
+        const resolution = result.resolution;
+        if (resolution) {
+          if (resolution.created) console.log(`  created ${resolution.created}`);
+          if (resolution.winner) console.log(`  winner  ${resolution.winner}`);
+          if (resolution.activated) console.log(`  activated ${resolution.activated}`);
+          if (resolution.superseded.length > 0) {
+            console.log(`  superseded ${resolution.superseded.join(", ")}`);
+          }
+        }
+        return;
       }
       const row = answerQuestion(db, ref, text);
       if (jsonOut(row)) return;
@@ -1063,8 +1088,21 @@ function cmdQuestion(): void {
       return;
     }
 
+    if (sub === "dismiss") {
+      const ref = positionals()[1];
+      if (!ref) {
+        console.error("usage: brain question dismiss <id> [--reason TEXT] [--json]");
+        process.exit(1);
+      }
+      const row = dismissQuestion(db, ref, flag("reason") ?? null);
+      if (jsonOut(row)) return;
+      console.log(`${row.id} dismissed`);
+      return;
+    }
+
     console.error("usage: brain question list [--status open|answered|all] [--limit N] [--json]");
-    console.error("       brain question answer <id> <text> [--json]");
+    console.error("       brain question answer <id> <text> [--promote] [--claim TEXT] [--json]");
+    console.error("       brain question dismiss <id> [--reason TEXT] [--json]");
     process.exit(1);
   } finally {
     db.close();
@@ -1604,7 +1642,8 @@ usage:
   brain mcp
   brain mcp-config
   brain question list [--status open|answered|all] [--limit N] [--json]
-  brain question answer <id> <text> [--json]
+  brain question answer <id> <text> [--promote] [--claim TEXT] [--json]
+  brain question dismiss <id> [--reason TEXT] [--json]
   brain reindex [--check] [--force] [--json]
   brain sync [--message TEXT] [--json]
 
