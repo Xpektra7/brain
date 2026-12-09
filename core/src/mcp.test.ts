@@ -21,6 +21,7 @@ test("mcp speaks JSON-RPC and exposes memory tools", async () => {
     run(home, "init");
     run(home, "add", "User's name is Imran", "--kind", "fact");
     run(home, "entity", "add", "Deborah Fashidah", "--type", "person", "--alias", "Deb");
+    run(home, "thread", "new", "PayProof", "--goal", "ship checkout", "--next", "finish footer");
 
     const child = Bun.spawn({
       cmd: [process.execPath, cli, "mcp"],
@@ -55,6 +56,12 @@ test("mcp speaks JSON-RPC and exposes memory tools", async () => {
           jsonrpc: "2.0",
           id: 6,
           method: "tools/call",
+          params: { name: "memory_thread", arguments: {} },
+        })}\n` +
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          id: 7,
+          method: "tools/call",
           params: { name: "nope", arguments: {} },
         })}\n`,
     );
@@ -72,6 +79,7 @@ test("mcp speaks JSON-RPC and exposes memory tools", async () => {
       "memory_search",
       "memory_context",
       "memory_read",
+      "memory_thread",
       "memory_entity",
       "memory_add",
     ]);
@@ -79,7 +87,9 @@ test("mcp speaks JSON-RPC and exposes memory tools", async () => {
     expect(byId.get(4).result.content[0].text).toContain("created eng_");
     expect(byId.get(5).result.content[0].text).toContain("Deborah Fashidah");
     expect(byId.get(5).result.content[0].text).toContain("aliases");
-    expect(byId.get(6).result.isError).toBe(true);
+    expect(byId.get(6).result.content[0].text).toContain("PayProof");
+    expect(byId.get(6).result.content[0].text).toContain("finish footer");
+    expect(byId.get(7).result.isError).toBe(true);
 
     const search = run(home, "search", "dark mode", "--kind", "engram", "--json");
     expect(search).toContain("User prefers dark mode");

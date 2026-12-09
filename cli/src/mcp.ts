@@ -10,6 +10,8 @@ import {
   findThread,
   getEngram,
   initVault,
+  listDecisions,
+  listThreads,
   openBrain,
   openVault,
   searchMemory,
@@ -59,6 +61,17 @@ const TOOLS = [
       type: "object",
       properties: { id: { type: "string" } },
       required: ["id"],
+    },
+  },
+  {
+    name: "memory_thread",
+    description: "List working threads with status, next action, and recent decisions.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: ["active", "paused", "completed", "abandoned", "all"], default: "active" },
+        limit: { type: "integer", minimum: 1, maximum: 50, default: 10 },
+      },
     },
   },
   {
@@ -214,6 +227,25 @@ function read(args: Record<string, unknown>): string {
   throw new Error(`unknown id: ${id}`);
 }
 
+function threads(args: Record<string, unknown>): string {
+  const db = reader();
+  const status = typeof args.status === "string" ? args.status : "active";
+  const limit = typeof args.limit === "number" ? Math.max(1, Math.min(50, args.limit)) : 10;
+  const rows = listThreads(db, { status, limit });
+  if (rows.length === 0) return `no ${status === "all" ? "" : `${status} `}threads`;
+  return rows
+    .map((row) => {
+      const lines = [`${row.id}  ${row.slug}  [${row.status}] ${row.title}`];
+      if (row.goal) lines.push(`  goal  ${row.goal}`);
+      if (row.next_action) lines.push(`  next  ${row.next_action}`);
+      for (const decision of listDecisions(db, { threadId: row.id, status: "active", limit: 2 })) {
+        lines.push(`  decision  ${decision.statement}`);
+      }
+      return lines.join("\n");
+    })
+    .join("\n");
+}
+
 function entity(args: Record<string, unknown>): string {
   const ref = typeof args.ref === "string" ? args.ref.trim() : "";
   if (!ref) throw new Error("ref is required");
@@ -269,6 +301,8 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<st
       return context(args);
     case "memory_read":
       return read(args);
+    case "memory_thread":
+      return threads(args);
     case "memory_entity":
       return entity(args);
     case "memory_add":

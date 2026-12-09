@@ -126,8 +126,8 @@ Deliverables:
 - Per-turn context: core block, deterministic entity cross-reference (≤5 cards), engram
   search, related-entity hints.
 - `retrieval_log`; budget enforcement; cluster de-duplication.
-- MCP server. ✅ `memory_search`, `memory_context`, `memory_read`, `memory_entity`,
-  `memory_add`; `memory_thread`, `memory_feedback` and `brain://briefing` still open.
+- MCP server. ✅ `memory_search`, `memory_context`, `memory_read`, `memory_thread`,
+  `memory_entity`, `memory_add`; `memory_feedback` and `brain://briefing` still open.
 - OpenCode adapter: hello-world spike first, then `chat.message` capture,
   `session.idle` completion, `experimental.chat.system.transform` injection, `memory` tool.
 

@@ -340,11 +340,12 @@ rejected without rewriting history, and a later correction can supersede them.
 ## MCP server (2026-12-08)
 
 `brain mcp` serves the Model Context Protocol over stdio (newline-delimited JSON-RPC
-2.0) and exposes five tools:
+2.0) and exposes six tools:
 
 - `memory_search` — full-text search over engrams and traces.
 - `memory_context` — the session-start briefing, optionally focused on a thread.
 - `memory_read` — one engram, trace, thread slug, or decision.
+- `memory_thread` — threads with status, next action, and recent decisions.
 - `memory_entity` — one entity by id, name, or alias, with aliases and linked engrams.
 - `memory_add` — store a self-contained claim.
 
