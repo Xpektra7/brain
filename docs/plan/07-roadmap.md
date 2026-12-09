@@ -52,10 +52,13 @@ crash-safe spool, `start`/`stop`/`status`, optional interval ingest inside the d
 extraction (`brain extract --rules|--llm`) are live and verified on scratch data. The
 OpenCode plugin spike is still open and remains deferred until it can run in a sandbox.
 Phase 2 entity creation, promoting a question answer into memory, decisions/threads from
-extraction, automatic core promotion/demotion, and fuzzy consolidation are still open. Manual promotion is live via `brain core promote`; exact-claim dedupe is live via
-`brain consolidate`; the MCP server is live via `brain mcp`. Question review itself is live via `brain question list|answer`, engram curation is live via
-`brain engram list|retract|restore`, and existing engrams can be adopted into a thread with
-`brain thread adopt`.
+extraction, automatic core demotion, and fuzzy consolidation are still open. Manual
+promotion is live via `brain core promote`; rule-based core seeding with negations excluded
+is live via `brain core sync [--apply]`; exact-claim dedupe is live via `brain consolidate`;
+the MCP server is live via `brain mcp`. Question review itself is live via
+`brain question list|answer`, engram curation is live via `brain engram list|retract|restore`,
+core curation via `brain core retract|restore`, and existing engrams can be adopted into a
+thread with `brain thread adopt`.
 
 Exit criteria:
 

@@ -384,3 +384,22 @@ in sync.
 This is the manual bridge between phase 1 (threads) and phase 3 (extraction) until entity
 resolution and automatic thread assignment exist. It lets a user turn a search like
 "PayProof" into a real thread immediately.
+
+## Rule-based core seeding (2026-12-09)
+
+`brain core sync [--apply] [--min-confidence N]` proposes core entries from active,
+high-confidence engrams whose predicate matches the identity predicates (name, location,
+study, work, github, contact). It skips tasks/plans, claims without "User", negations, and
+anything below the confidence floor, then groups exact normalized claims so a repeated
+claim becomes one proposal with several evidence engrams. Without `--apply` it prints the
+proposals and writes nothing. With `--apply` it creates/reuses `core_entry` rows and adds
+an `evidence` link per supporting engram, vault-first; reruns are idempotent.
+
+Deliberately excluded: `preferences/tools` was dropped from the rules because live claims
+like "User is working with EasyEDA" are task chatter, not durable preferences. Core
+membership stays reviewable: `brain core list`, `brain core retract`, and `brain core
+restore` operate on the same entries. On the live brain the first pass created 45 core
+entries from 45 identity engrams, and `reindex --check` stayed at zero drift.
+
+`brain brief` now prints core before engrams and caps the core block at twice the `--limit`
+so a seeded core cannot crowd out the rest of the briefing.

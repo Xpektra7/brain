@@ -465,3 +465,37 @@ export function addCoreLink(
     `INSERT OR IGNORE INTO core_link (core_id, kind, target, as_of) VALUES (?, ?, ?, ?)`,
   ).run(coreId, kind, target, asOf);
 }
+
+export function findCoreEntry(db: BrainDb, ref: string): CoreRow | null {
+  const exact = db.prepare("SELECT * FROM core_entry WHERE id = ?").get(ref) as CoreRow | undefined;
+  if (exact) return exact;
+  const matches = db
+    .prepare("SELECT id FROM core_entry WHERE id LIKE ? ORDER BY last_confirmed DESC LIMIT 2")
+    .all(`${ref}%`) as Array<{ id: string }>;
+  if (matches.length !== 1) return null;
+  return db.prepare("SELECT * FROM core_entry WHERE id = ?").get(matches[0].id) as CoreRow;
+}
+
+export function setCoreStatus(
+  db: BrainDb,
+  ref: string,
+  status: string,
+  vault?: Vault | null,
+  supersededBy: string | null = null,
+): CoreRow {
+  const entry = findCoreEntry(db, ref);
+  if (!entry) throw new Error(`unknown core entry: ${ref}`);
+  if (supersededBy) {
+    const target = findCoreEntry(db, supersededBy);
+    if (!target) throw new Error(`unknown superseding core entry: ${supersededBy}`);
+    if (target.id === entry.id) throw new Error("a core entry cannot supersede itself");
+  }
+  const updated: CoreRow = { ...entry, status, superseded_by: supersededBy };
+  if (vault) writeCoreVault(vault, updated, coreLinks(db, entry.id));
+  db.prepare("UPDATE core_entry SET status = ?, superseded_by = ? WHERE id = ?").run(
+    status,
+    supersededBy,
+    entry.id,
+  );
+  return updated;
+}

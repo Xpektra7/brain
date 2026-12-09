@@ -38,8 +38,10 @@ export {
   attachEngramThread,
   getEngram,
   findEngram,
+  findCoreEntry,
   listEngrams,
   setEngramStatus,
+  setCoreStatus,
   listCoreEntries,
   manualEvidenceTrace,
   normalizeClaim,
@@ -121,6 +123,13 @@ export {
   type ConsolidateReport,
   type MergeGroup,
 } from "./consolidate.js";
+export {
+  coreEntriesForEngram,
+  proposeCore,
+  syncCore,
+  type CoreProposal,
+  type CoreSyncReport,
+} from "./coresync.js";
 export {
   answerQuestion,
   findQuestion,

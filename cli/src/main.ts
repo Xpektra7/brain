@@ -14,12 +14,15 @@ import {
   buildBriefing,
   commitVault,
   consolidateDedupe,
+  coreEntriesForEngram,
+  syncCore,
   createDecision,
   createThread,
   dbPath,
   findDecision,
   findThread,
   findEngram,
+  findCoreEntry,
   getEngram,
   extractLlm,
   extractRules,
@@ -39,6 +42,7 @@ import {
   reverseDecision,
   schemaVersion,
   searchMemory,
+  setCoreStatus,
   setEngramStatus,
   stats,
   threadContext,
@@ -91,6 +95,7 @@ const VALUE_FLAGS = new Set([
   "batch",
   "ingest-every",
   "query",
+  "min-confidence",
 ]);
 
 function positionals(): string[] {
@@ -748,6 +753,49 @@ function cmdCore(): void {
       return;
     }
 
+    if (parts[0] === "sync") {
+      const apply = has("apply");
+      const vault = apply ? initVault(brainHome()) : openVault();
+      const report = syncCore(db, vault, {
+        apply,
+        minConfidence: flag("min-confidence") ? Number(flag("min-confidence")) : undefined,
+      });
+      if (jsonOut(report)) return;
+      console.log(`engrams     ${report.engrams} identity engram(s)`);
+      console.log(`proposals   ${report.proposals.length}`);
+      if (report.applied) {
+        console.log(`core        ${report.created.length} new, ${report.existing.length} already present`);
+        console.log(`links       ${report.links} evidence link(s)`);
+      } else {
+        console.log("dry run     nothing written; pass --apply");
+      }
+      for (const proposal of report.proposals) {
+        console.log(`  ${proposal.section}/${proposal.label}  ${proposal.content}`);
+        console.log(`    ${proposal.engrams.length} engram(s): ${proposal.engrams.join(", ")}`);
+      }
+      return;
+    }
+
+    if (parts[0] === "retract" || parts[0] === "restore") {
+      const ref = parts[1];
+      if (!ref) {
+        console.error(`usage: brain core ${parts[0]} <core-id>`);
+        process.exit(1);
+      }
+      const vault = initVault(brainHome());
+      if (parts[0] === "retract") {
+        const by = flag("by") ?? null;
+        const row = setCoreStatus(db, ref, by ? "superseded" : "retracted", vault, by);
+        if (jsonOut(row)) return;
+        console.log(`${row.id} ${row.status}${row.superseded_by ? ` (by ${row.superseded_by})` : ""}`);
+        return;
+      }
+      const row = setCoreStatus(db, ref, "active", vault, null);
+      if (jsonOut(row)) return;
+      console.log(`${row.id} active`);
+      return;
+    }
+
     const entries = listCoreEntries(db, {
       section: flag("section"),
       limit: flag("limit") ? Number(flag("limit")) : 100,
@@ -1070,19 +1118,24 @@ function cmdBrief(): void {
       }
     }
 
+    if (brief.core.length > 0) {
+      const coreLimit = Math.max(1, (flag("limit") ? Number(flag("limit")) : 5) * 2);
+      const shown = brief.core.slice(0, coreLimit);
+      console.log("\ncore");
+      for (const entry of shown) {
+        const label = entry.label ? `${entry.label}: ` : "";
+        console.log(`  ${entry.pinned ? "*" : " "} ${entry.section} · ${label}${entry.content}`);
+      }
+      if (brief.core.length > shown.length) {
+        console.log(`  +${brief.core.length - shown.length} more (brain core)`);
+      }
+    }
+
     if (brief.engrams.length > 0) {
       console.log("\nengrams");
       for (const engram of brief.engrams) {
         const via = engram.dependencyOf ? ` (via ${engram.dependencyOf})` : "";
         console.log(`  [${engram.kind}] ${engram.claim} · ${engram.evidence} evidence${via}`);
-      }
-    }
-
-    if (brief.core.length > 0) {
-      console.log("\ncore");
-      for (const entry of brief.core) {
-        const label = entry.label ? `${entry.label}: ` : "";
-        console.log(`  ${entry.pinned ? "*" : " "} ${entry.section} · ${label}${entry.content}`);
       }
     }
 
@@ -1535,6 +1588,9 @@ usage:
   brain core [--section S] [--json]
   brain core add <content> --section S [--label NAME] [--pinned] [--json]
   brain core promote <engram-id> [--section S] [--label NAME] [--pinned] [--json]
+  brain core sync [--apply] [--min-confidence N] [--json]
+  brain core retract <id> [--by REPLACEMENT] [--json]
+  brain core restore <id> [--json]
   brain thread new <title> [--slug S] [--goal G] [--next A] [--status S] [--parent REF] [--json]
   brain thread list [--status S] [--limit N] [--json]
   brain thread show <ref> [--depth N] [--json]
