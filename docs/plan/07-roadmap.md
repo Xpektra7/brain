@@ -48,8 +48,9 @@ Deliverables:
 Status (2026-12-08): schema v6, the manual engram/thread/decision commands, engram FTS,
 `brain brief` with dependency traversal, `brain search`/`read`/`context`, the vault-canonical
 write path, `brain reindex`, `brain sync`, the single-writer `braind` daemon with a
-crash-safe spool, `start`/`stop`/`status`, optional interval ingest inside the daemon, the `reindex --check` drift canary, and rule/LLM
-extraction (`brain extract --rules|--llm`) are live and verified on scratch data. The
+crash-safe spool, `start`/`stop`/`status`, optional interval ingest inside the daemon, the `reindex --check` drift canary, rule/LLM
+extraction (`brain extract --rules|--llm`), and a generated systemd user unit (`brain unit`)
+are live and verified on scratch data. The
 OpenCode plugin spike is still open and remains deferred until it can run in a sandbox.
 Phase 2 entity creation, decisions/threads from extraction, automatic core demotion, and
 fuzzy consolidation are still open. Manual

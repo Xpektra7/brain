@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -1119,6 +1119,61 @@ function cmdMcpConfig(): void {
   console.log(JSON.stringify({ mcp: { servers: { brain: entry } } }, null, 2));
 }
 
+function quoteUnit(value: string): string {
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+function serviceUnit(): string {
+  const ingest = flag("ingest-every") ?? process.env.BRAIN_INGEST_EVERY_SECONDS;
+  const lines = [
+    "[Unit]",
+    "Description=brain daemon (local agent memory)",
+    "After=default.target",
+    "",
+    "[Service]",
+    "Type=simple",
+    `ExecStart=${quoteUnit(process.execPath)} ${quoteUnit(join(import.meta.dir, "braind.ts"))}`,
+    `Environment=${quoteUnit(`BRAIN_HOME=${brainHome()}`)}`,
+  ];
+  if (ingest && Number(ingest) > 0) {
+    lines.push(`Environment=${quoteUnit(`BRAIN_INGEST_EVERY_SECONDS=${ingest}`)}`);
+  }
+  lines.push(
+    "Restart=on-failure",
+    "RestartSec=2",
+    "KillMode=mixed",
+    "TimeoutStopSec=15",
+    "",
+    "[Install]",
+    "WantedBy=default.target",
+    "",
+  );
+  return lines.join("\n");
+}
+
+function cmdUnit(): void {
+  const unit = serviceUnit();
+  if (!has("install")) {
+    if (jsonOut({ unit })) return;
+    console.log(unit.trimEnd());
+    return;
+  }
+  const configHome = process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config");
+  const target = join(configHome, "systemd", "user", "brain.service");
+  const existed = existsSync(target);
+  if (existed && !has("force")) {
+    throw new Error(`${target} already exists; pass --force to replace it`);
+  }
+  mkdirSync(join(configHome, "systemd", "user"), { recursive: true });
+  writeFileSync(target, unit, { mode: 0o644 });
+  if (jsonOut({ path: target, unit, written: true })) return;
+  console.log(`wrote ${target}`);
+  console.log("next:");
+  console.log("  systemctl --user daemon-reload");
+  console.log("  systemctl --user enable --now brain.service");
+  console.log("  systemctl --user status brain.service");
+}
+
 function cmdBrief(): void {
   const db = openRead();
   try {
@@ -1641,6 +1696,7 @@ usage:
   brain brief [--thread REF] [--limit N] [--json]
   brain mcp
   brain mcp-config
+  brain unit [--install] [--force] [--ingest-every N] [--json]
   brain question list [--status open|answered|all] [--limit N] [--json]
   brain question answer <id> <text> [--promote] [--claim TEXT] [--json]
   brain question dismiss <id> [--reason TEXT] [--json]
@@ -1716,6 +1772,9 @@ switch (command) {
     break;
   case "mcp-config":
     cmdMcpConfig();
+    break;
+  case "unit":
+    cmdUnit();
     break;
   case "core":
     cmdCore();

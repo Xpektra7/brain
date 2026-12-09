@@ -412,3 +412,22 @@ entries from 45 identity engrams, and `reindex --check` stayed at zero drift.
 
 `brain brief` now prints core before engrams and caps the core block at twice the `--limit`
 so a seeded core cannot crowd out the rest of the briefing.
+
+## systemd user unit (2026-12-09)
+
+`brain unit` prints a systemd user unit for `braind`:
+
+```
+[Service]
+ExecStart=<bun> <repo>/cli/src/braind.ts
+Environment="BRAIN_HOME=<brain home>"
+Environment="BRAIN_INGEST_EVERY_SECONDS=<n>"   # only with --ingest-every
+Restart=on-failure
+```
+
+`brain unit --install` writes it to `$XDG_CONFIG_HOME/systemd/user/brain.service`
+(default `~/.config/systemd/user`) and refuses to replace an existing file without
+`--force`. It does not call `systemctl`; the output prints the three commands to reload,
+enable, and check the unit, so installing the service stays an explicit user action. The
+unit is compatible with the on-demand CLI spawn: `brain start` sees the healthy daemon and
+does nothing, and a clean `brain stop` is not restarted by `Restart=on-failure`.
