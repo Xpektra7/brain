@@ -1,5 +1,5 @@
 import type { BrainDb } from "./db.js";
-import { listCoreEntries, type EngramRow } from "./memory.js";
+import { listCoreEntries, normalizeClaim, type EngramRow } from "./memory.js";
 import { listDecisions, type DecisionRow } from "./decisions.js";
 import {
   findThread,
@@ -159,11 +159,25 @@ export function buildBriefing(db: BrainDb, options: BriefingOptions = {}): Brief
       ) as EngramRow[]
     : db
         .prepare("SELECT * FROM engram WHERE status = 'active' ORDER BY created_at DESC LIMIT ?")
-        .all(limit * 2) as EngramRow[];
+        .all(limit * 4) as EngramRow[];
 
   const counts = evidenceCounts(db, engramRows.map((row) => row.id));
   const decisionEngrams = new Set(decisions.map((decision) => decision.engram_id));
-  const visibleEngrams = engramRows.filter((row) => !decisionEngrams.has(row.id));
+  const coreClaims = new Set(
+    (db.prepare("SELECT content FROM core_entry WHERE status = 'active'").all() as Array<{ content: string }>).map(
+      (row) => normalizeClaim(row.content),
+    ),
+  );
+  const coreEvidence = new Set(
+    (db.prepare("SELECT target FROM core_link WHERE kind = 'evidence'").all() as Array<{ target: string }>).map(
+      (row) => row.target,
+    ),
+  );
+  const visibleEngrams = engramRows
+    .filter(
+      (row) => !decisionEngrams.has(row.id) && !coreClaims.has(normalizeClaim(row.claim)) && !coreEvidence.has(row.id),
+    )
+    .slice(0, limit);
   const threadToDependency = new Map<string, string | null>();
   for (const [id, via] of dependencyOf.entries()) threadToDependency.set(id, via);
 

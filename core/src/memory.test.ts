@@ -7,6 +7,7 @@ import { migrations, SCHEMA_VERSION } from "./schema.js";
 import { upsertTrace } from "./trace.js";
 import {
   addCoreEntry,
+  addCoreLink,
   addEngram,
   attachEngramThread,
   findEngram,
@@ -497,6 +498,29 @@ test("adopting an existing engram into a thread updates the vault and context", 
     const again = attachEngramThread(db, engram.id, thread.id, vault);
     expect(again.changed).toBe(false);
     expect(() => attachEngramThread(db, "eng_missing", thread.id, vault)).toThrow("unknown engram");
+    db.close();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+
+test("briefing does not repeat core, core-evidence, or decision engrams", () => {
+  const home = mkdtempSync("/tmp/opencode/brain-brief-dedupe-");
+  try {
+    initVault(home);
+    const db = openBrain(home);
+    const vault = openVault(home);
+    const coreEngram = addEngram(db, { claim: "User's name is Imran", kind: "fact", predicate: "name" }, vault);
+    const core = addCoreEntry(db, { section: "identity", content: "User's name is Imran", label: "name" }, vault);
+    addCoreLink(db, core.id, "evidence", coreEngram.id, Date.now(), vault);
+    const decision = createDecision(db, { statement: "Ship the manual core" }, vault);
+    const other = addEngram(db, { claim: "User owns an ESP board", kind: "fact", predicate: "owns" }, vault);
+
+    const brief = buildBriefing(db);
+    expect(brief.engrams.map((engram) => engram.id)).toEqual([other.id]);
+    expect(brief.engrams.map((engram) => engram.id)).not.toContain(decision.decision.engram_id);
+    expect(brief.core.map((entry) => entry.content)).toEqual(["User's name is Imran"]);
     db.close();
   } finally {
     rmSync(home, { recursive: true, force: true });

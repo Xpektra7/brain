@@ -415,7 +415,10 @@ restore` operate on the same entries. On the live brain the first pass created 4
 entries from 45 identity engrams, and `reindex --check` stayed at zero drift.
 
 `brain brief` now prints core before engrams and caps the core block at twice the `--limit`
-so a seeded core cannot crowd out the rest of the briefing.
+so a seeded core cannot crowd out the rest of the briefing. It also drops engrams that are
+already represented in core (same normalized claim or a `core_link` evidence target) and
+engrams backing a decision, so each briefing line is a distinct belief. `--limit` now caps
+the engram section itself; the query fetches four times that many before filtering.
 
 ## systemd user unit (2026-12-09)
 
