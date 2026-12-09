@@ -449,6 +449,7 @@ export function reindexFromVault(
         .get(row.id, row.id, row.id, row.id, row.id) as { n: number };
       if (refs.n > 0) continue;
       db.prepare("DELETE FROM entity_alias WHERE entity_id = ?").run(row.id);
+      db.prepare("DELETE FROM entity_candidate WHERE left_id = ? OR right_id = ?").run(row.id, row.id);
       db.prepare("DELETE FROM entity WHERE id = ?").run(row.id);
       report.entitiesRemoved += 1;
     }

@@ -75,18 +75,20 @@ worth re-learning.
 ## Phase 2 — Identity
 
 Status (2026-12-09): the manual foundation is live — `entity` add/list/show/alias/merge/
-unmerge/link/scan, vault-canonical identity and aliases, derived mentions, and reversible
-merges that move no rows. Automatic entity creation at bank time, capitalised-span
-candidate generation, `entity_candidate`/`brain review`, entity links beyond manual
-subject/object assignment, and session-local binding are still open.
+unmerge/link/scan, plus soft-match `entity candidates`/`accept`/`reject` on the
+`entity_candidate` queue. Identity and aliases live in the vault, mentions are derived,
+merges are reversible and move no rows, and accepted merges carry the loser's aliases
+into future scans. Automatic entity creation at bank time, capitalised-span discovery,
+a combined `brain review` queue, entity links beyond manual subject/object assignment,
+and session-local binding are still open.
 
 Deliverables:
 
 - Entity creation at bank time, gazetteer + regex + capitalised-span matching.
 - `entity_alias`, `entity_mention`, `entity_link`.
 - `brain entity list|show|merge|unmerge|alias`.
-- Candidate generation (soft matches) and the `entity_candidate` table.
-- `brain review` (CLI, batch).
+- Candidate generation (soft matches) and the `entity_candidate` table. ✅ `entity candidates`
+- `brain review` (CLI, batch).  (queue exists; combined review command still open)
 - Session-local binding.
 
 Exit criteria:

@@ -131,6 +131,17 @@ export {
   type CoreSyncReport,
 } from "./coresync.js";
 export {
+  acceptEntityCandidate,
+  entityPairScore,
+  findCandidate,
+  generateEntityCandidates,
+  listEntityCandidates,
+  rejectEntityCandidate,
+  type CandidateReport,
+  type CandidateRow,
+  type CandidateView,
+} from "./candidates.js";
+export {
   addEntityAlias,
   createEntity,
   entityAliases,

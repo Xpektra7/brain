@@ -135,6 +135,9 @@ bun run brain entity add "Deborah Fashidah" --type person --alias Deborah --summ
 bun run brain entity add PayProof --type project
 bun run brain entity link PayProof <engram-id> --as object
 bun run brain entity scan              # find known names in conversation text
+bun run brain entity candidates        # queue soft matches for review
+bun run brain entity accept <cand-id> --winner <entity-id>
+bun run brain entity reject <cand-id> --reason "different people"
 bun run brain entity merge <source> <target>
 bun run brain entity unmerge <source>
 ```

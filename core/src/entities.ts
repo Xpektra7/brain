@@ -261,6 +261,9 @@ export function mergeEntity(
   if (target.id === source.id) throw new Error("an entity cannot merge into itself");
   const updated: EntityRow = { ...source, status: "merged", merged_into: target.id };
   setEntityFields(db, updated, vault ?? null);
+  db.prepare(
+    "UPDATE entity_candidate SET status = 'stale', resolved_at = ? WHERE status = 'pending' AND (left_id = ? OR right_id = ?)",
+  ).run(Date.now(), source.id, source.id);
   return { source: updated, target };
 }
 
@@ -341,6 +344,21 @@ export function scanEntityMentions(
   const entities = ref
     ? [resolveEntity(db, ref)]
     : (db.prepare("SELECT * FROM entity WHERE status = 'active' ORDER BY canonical_name").all() as EntityRow[]);
+  const mergedAliases = new Map<string, string[]>();
+  for (const row of db
+    .prepare(
+      `WITH RECURSIVE chain(id, root) AS (
+         SELECT id, id FROM entity WHERE status = 'active'
+         UNION ALL
+         SELECT e.id, c.root FROM entity e JOIN chain c ON e.merged_into = c.id
+       )
+       SELECT chain.root AS root, a.alias AS alias
+         FROM entity_alias a JOIN chain ON chain.id = a.entity_id`,
+    )
+    .all() as Array<{ root: string; alias: string }>) {
+    if (!mergedAliases.has(row.root)) mergedAliases.set(row.root, []);
+    mergedAliases.get(row.root)!.push(row.alias);
+  }
   const limit = options.limit ?? 5000;
   const traces = db
     .prepare("SELECT id, user_text FROM trace WHERE kind = 'conversation' AND user_text != '' ORDER BY started_at DESC LIMIT ?")
@@ -354,7 +372,9 @@ export function scanEntityMentions(
   );
   let mentions = 0;
   for (const entity of entities) {
-    const names = [...new Set([entity.canonical_name, ...entityAliases(db, entity.id)])];
+    const names = [
+      ...new Set([entity.canonical_name, ...entityAliases(db, entity.id), ...(mergedAliases.get(entity.id) ?? [])]),
+    ];
     const patterns = names
       .map((name) => ({ name, re: new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(name)}(?![\\p{L}\\p{N}])`, "giu") }))
       .filter((entry) => entry.name.trim().length > 0);

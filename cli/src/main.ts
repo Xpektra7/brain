@@ -16,8 +16,12 @@ import { Database } from "bun:sqlite";
 import {
   addCoreEntry,
   addCoreLink,
+  acceptEntityCandidate,
   addEntityAlias,
   createEntity,
+  generateEntityCandidates,
+  listEntityCandidates,
+  rejectEntityCandidate,
   entityAliases,
   entityEngrams,
   entityMentions,
@@ -125,6 +129,8 @@ const VALUE_FLAGS = new Set([
   "alias",
   "as",
   "source",
+  "min-score",
+  "winner",
 ]);
 
 function positionals(): string[] {
@@ -1328,6 +1334,61 @@ function cmdEntity(): void {
       return;
     }
 
+    if (sub === "candidates") {
+      const report = generateEntityCandidates(db, {
+        minScore: flag("min-score") ? Number(flag("min-score")) : undefined,
+        type: flag("type"),
+        limit: flag("limit") ? Number(flag("limit")) : undefined,
+      });
+      const rows = listEntityCandidates(db, {
+        status: "pending",
+        limit: flag("limit") ? Number(flag("limit")) : 20,
+      });
+      if (jsonOut({ ...report, candidates: rows })) return;
+      console.log(`entities    ${report.entities}`);
+      console.log(`pairs       ${report.pairs} above threshold`);
+      console.log(`created     ${report.created} new candidate(s)`);
+      if (rows.length === 0) {
+        console.log("no pending candidates");
+        return;
+      }
+      for (const row of rows) {
+        console.log(`${row.id}  ${row.score}  ${row.left.canonical_name} <-> ${row.right.canonical_name}`);
+        if (row.reasons.length > 0) console.log(`  ${row.reasons.join(" · ")}`);
+      }
+      return;
+    }
+
+    if (sub === "accept") {
+      const ref = parts[1];
+      if (!ref) {
+        console.error("usage: brain entity accept <candidate-id> [--winner ENTITY] [--json]");
+        process.exit(1);
+      }
+      const result = acceptEntityCandidate(
+        db,
+        ref,
+        { winner: flag("winner") },
+        initVault(brainHome()),
+      );
+      if (jsonOut(result)) return;
+      console.log(`accepted ${result.candidate.id}`);
+      console.log(`merged   ${result.loser.id} (${result.loser.canonical_name}) into ${result.winner.id} (${result.winner.canonical_name})`);
+      return;
+    }
+
+    if (sub === "reject") {
+      const ref = parts[1];
+      if (!ref) {
+        console.error("usage: brain entity reject <candidate-id> [--reason TEXT] [--json]");
+        process.exit(1);
+      }
+      const row = rejectEntityCandidate(db, ref, flag("reason") ?? null);
+      if (jsonOut(row)) return;
+      console.log(`${row.id} rejected`);
+      return;
+    }
+
     console.error("usage: brain entity add <name> [--type T] [--summary S] [--alias A]... [--new] [--json]");
     console.error("       brain entity list [--type T] [--status S|all] [--limit N] [--json]");
     console.error("       brain entity show <ref> [--json]");
@@ -1336,6 +1397,9 @@ function cmdEntity(): void {
     console.error("       brain entity unmerge <ref> [--json]");
     console.error("       brain entity link <ref> <engram-id> [--as subject|object] [--json]");
     console.error("       brain entity scan [ref] [--limit N] [--json]");
+    console.error("       brain entity candidates [--type T] [--min-score N] [--limit N] [--json]");
+    console.error("       brain entity accept <candidate-id> [--winner ENTITY] [--json]");
+    console.error("       brain entity reject <candidate-id> [--reason TEXT] [--json]");
     process.exit(1);
   } finally {
     db.close();
@@ -1958,6 +2022,9 @@ usage:
   brain entity unmerge <ref> [--json]
   brain entity link <ref> <engram-id> [--as subject|object] [--json]
   brain entity scan [ref] [--limit N] [--json]
+  brain entity candidates [--type T] [--min-score N] [--limit N] [--json]
+  brain entity accept <candidate-id> [--winner ENTITY] [--json]
+  brain entity reject <candidate-id> [--reason TEXT] [--json]
   brain core [--section S] [--json]
   brain core add <content> --section S [--label NAME] [--pinned] [--evidence ENGRAM]... [--json]
   brain core promote <engram-id> [--section S] [--label NAME] [--pinned] [--json]
