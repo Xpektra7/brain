@@ -4,6 +4,9 @@ import {
   addEngram,
   brainHome,
   buildBriefing,
+  entityAliases,
+  entityEngrams,
+  findEntity,
   findThread,
   getEngram,
   initVault,
@@ -56,6 +59,18 @@ const TOOLS = [
       type: "object",
       properties: { id: { type: "string" } },
       required: ["id"],
+    },
+  },
+  {
+    name: "memory_entity",
+    description: "Look up a person, project, organisation, or place by id, canonical name, or alias.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ref: { type: "string", description: "Entity id, canonical name, or alias." },
+        limit: { type: "integer", minimum: 1, maximum: 50, default: 10 },
+      },
+      required: ["ref"],
     },
   },
   {
@@ -199,6 +214,26 @@ function read(args: Record<string, unknown>): string {
   throw new Error(`unknown id: ${id}`);
 }
 
+function entity(args: Record<string, unknown>): string {
+  const ref = typeof args.ref === "string" ? args.ref.trim() : "";
+  if (!ref) throw new Error("ref is required");
+  const db = reader();
+  const row = findEntity(db, ref);
+  if (!row) throw new Error(`unknown entity: ${ref}`);
+  const limit = typeof args.limit === "number" ? Math.max(1, Math.min(50, args.limit)) : 10;
+  const lines = [`${row.id}  [${row.type}/${row.status}] ${row.canonical_name}`];
+  if (row.summary) lines.push(`summary   ${row.summary}`);
+  if (row.status === "merged" && row.merged_into) lines.push(`merged    into ${row.merged_into}`);
+  const aliases = entityAliases(db, row.id);
+  if (aliases.length > 0) lines.push(`aliases   ${aliases.join(", ")}`);
+  if (row.mention_count > 0) lines.push(`mentions  ${row.mention_count}`);
+  const engrams = entityEngrams(db, row.id, limit);
+  for (const engram of engrams) {
+    lines.push(`engram    [${String(engram.kind)}/${String(engram.status)}] ${String(engram.claim)}`);
+  }
+  return lines.join("\n");
+}
+
 async function add(args: Record<string, unknown>): Promise<string> {
   const claim = typeof args.claim === "string" ? args.claim.trim() : "";
   if (!claim) throw new Error("claim is required");
@@ -234,6 +269,8 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<st
       return context(args);
     case "memory_read":
       return read(args);
+    case "memory_entity":
+      return entity(args);
     case "memory_add":
       return add(args);
     default:

@@ -81,6 +81,7 @@ to load it. The server exposes:
 - `memory_search` — search engrams and traces
 - `memory_context` — the core block plus relevant engrams for a task
 - `memory_read` — read an engram, trace, thread, or decision
+- `memory_entity` — look up an entity by id, name, or alias, with linked engrams
 - `memory_add` — store a claim, forwarding to the daemon when it is up
 
 `brain mcp-config` without `--write` prints the JSON entry instead.
