@@ -710,18 +710,29 @@ function cmdCore(): void {
     if (parts[0] === "add") {
       const content = parts.slice(1).join(" ").trim();
       if (!content) {
-        console.error('usage: brain core add <content> --section SECTION [--label NAME] [--pinned]');
+        console.error(
+          "usage: brain core add <content> --section SECTION [--label NAME] [--pinned] [--evidence ENGRAM]...",
+        );
         process.exit(1);
       }
+      const vault = openVault();
       const result = addCoreEntry(db, {
         section: flag("section") ?? "identity",
         content,
         label: flag("label") ?? null,
         pinned: has("pinned"),
         threadId: flag("thread") ? resolveThread(db, flag("thread")!) : null,
-      }, openVault());
-      if (jsonOut(result)) return;
+      }, vault);
+      const linked: string[] = [];
+      for (const ref of multi("evidence")) {
+        const engram = findEngram(db, ref);
+        if (!engram) throw new Error(`unknown engram: ${ref}`);
+        addCoreLink(db, result.id, "evidence", engram.id, Date.now(), vault);
+        linked.push(engram.id);
+      }
+      if (jsonOut({ ...result, evidence: linked })) return;
       console.log(`${result.created ? "added" : "exists"} ${result.id}`);
+      if (linked.length > 0) console.log(`evidence ${linked.join(", ")}`);
       return;
     }
 
@@ -1730,7 +1741,7 @@ usage:
   brain extract --rules|--llm [--limit N] [--batch N] [--model M] [--trace ID] [--thread REF] [--dry-run] [--force] [--json]
   brain consolidate [--dry-run] [--json]
   brain core [--section S] [--json]
-  brain core add <content> --section S [--label NAME] [--pinned] [--json]
+  brain core add <content> --section S [--label NAME] [--pinned] [--evidence ENGRAM]... [--json]
   brain core promote <engram-id> [--section S] [--label NAME] [--pinned] [--json]
   brain core sync [--apply] [--min-confidence N] [--json]
   brain core retract <id> [--by REPLACEMENT] [--json]

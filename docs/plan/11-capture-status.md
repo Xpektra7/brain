@@ -414,6 +414,11 @@ membership stays reviewable: `brain core list`, `brain core retract`, and `brain
 restore` operate on the same entries. On the live brain the first pass created 45 core
 entries from 45 identity engrams, and `reindex --check` stayed at zero drift.
 
+Manual core entries can name the engrams that support them with
+`brain core add ... --evidence <engram-id>...`; the links are written to the vault as
+`evidence:<id>` and survive `brain reindex`. `core promote` already did this
+implicitly.
+
 `brain brief` now prints core before engrams and caps the core block at twice the `--limit`
 so a seeded core cannot crowd out the rest of the briefing. It also drops engrams that are
 already represented in core (same normalized claim or a `core_link` evidence target) and

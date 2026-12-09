@@ -526,3 +526,34 @@ test("briefing does not repeat core, core-evidence, or decision engrams", () => 
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("CLI core add links explicit evidence and survives reindex", () => {
+  const home = mkdtempSync("/tmp/opencode/brain-core-evidence-");
+  const cli = join(import.meta.dir, "../../cli/src/main.ts");
+  const run = (...args: string[]) => {
+    const result = Bun.spawnSync({
+      cmd: [process.execPath, cli, ...args],
+      env: { ...process.env, BRAIN_HOME: home },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+    return result.stdout.toString();
+  };
+  try {
+    run("init");
+    const engram = JSON.parse(run("add", "User's name is Imran", "--kind", "fact", "--json"));
+    const core = JSON.parse(
+      run("core", "add", "User's name is Imran", "--section", "identity", "--evidence", engram.id, "--json"),
+    );
+    expect(core.evidence).toEqual([engram.id]);
+    run("reindex");
+    const db = openBrain(home);
+    const links = db.prepare("SELECT kind, target FROM core_link WHERE core_id = ?").all(core.id);
+    expect(links).toEqual([{ kind: "evidence", target: engram.id }]);
+    expect(vaultDrift(db, openVault(home)).inSync).toBe(true);
+    db.close();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
