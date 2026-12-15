@@ -134,29 +134,35 @@ Every endpoint is idempotent where it matters: `turn` by `(source, external_id)`
 | Claude Code hooks | `SessionStart` / `Stop` | `UserPromptSubmit` | later, same protocol |
 | Cursor / Zed | MCP only | MCP only | later, degraded by nature |
 
-### OpenCode specifics (verified 2026-12-06)
+### OpenCode specifics (verified 2026-12-15 on OpenCode 2.5.1)
 
-- OpenCode is **v2.4.4**; `@opencode-ai/plugin` is **1.18.5**.
-- The V1 hook surface is still shipped in that package: `chat.message`, `chat.params`,
-  `chat.headers`, `tool.execute.before`, `tool.execute.after`, `tool` (custom tools),
-  `event`, `config`, `experimental.chat.system.transform`,
-  `experimental.chat.messages.transform`, `experimental.session.compacting`,
-  `tool.definition`.
-- The V2 `effect` plugin API **does not expose session, tool, or event domains** — its
-  `PluginContext` has only `options, agent, aisdk, catalog, command, integration, plugin,
-  reference, skill`. It cannot capture turns. V1 hooks remain the only viable seam.
-- Whether 2.4.4 loads a V1-style plugin in practice must be proven with a hello-world
-  spike before phase 1 ends. If it fails, capture falls back in this order: (1) the V2
-  `aiSDK.language` wrapper, which sees prompts and completions but not turn boundaries, so
-  the adapter reconstructs them; (2) a read-only tail of `opencode.db`, which is stale by a
-  write interval and cannot see a turn before commit. Both are worse than hooks and are
-  reported as degraded; neither is a silent substitute.
+- OpenCode **2.5.1** loads only the V2 plugin definition shape: a default export with
+  `id` and `setup()` (or `effect()`). A V1-style `server()` export is ignored, and the old
+  `@opencode-ai/plugin` hook types shipped in `1.18.30` no longer match the runtime.
+- The runtime `setup(ctx)` context exposes `session`, `tool`, `event`, `mcp`, `agent`,
+  `command`, `model`, `provider`, `permission`, `shell`, `storage`, `skill`,
+  `integration`, `reference`, `vcs`, `websearch`, `worktree`, and `location` domains.
+- The adapter (`plugin/`) uses:
+  - `ctx.session.hook("prompt", ...)` for immediate user-turn capture. The event carries
+    `sessionID`, `messageID`, and `prompt { text, files, agents, skills }`.
+  - `ctx.session.hook("context", ...)` for injection. It runs before each model call and
+    exposes mutable `system` parts, `messages`, `tools`, and `options`. The adapter injects
+    once per admitted user message, not on every tool continuation.
+  - `ctx.tool.transform((editor) => editor.add(...))` for the `memory` tool, using a plain
+    JSON-Schema input rather than zod.
+  - `ctx.event.subscribe({ types: [...] })` plus `ctx.session.context({ sessionID })` for
+    assistant completion on `session.execution.succeeded` / `session.idle`.
+- `session.execution.succeeded` carries `data.sessionID`; `ctx.session.context` returns
+  `user`, `assistant` (content parts), and `idle` entries. The assistant text is taken from
+  the last assistant `text` part, never from `reasoning`.
+- The plugin was verified in an isolated sandbox: it loaded, captured the prompt, injected
+  the context block, registered `memory`, and wrote assistant completion back to the
+  daemon-backed trace. It is not enabled in the live OpenCode config by default.
 - OpenCode exposes a native **question API**: `QuestionV2Info { question, header,
   options[], multiple?, custom? }`, with list/reply/reject endpoints and
   `EventQuestionAsked`. Questions are *created* by the model calling the built-in
   `question` tool; brain cannot push one directly. Therefore brain keeps the queue of
   record and instructs the model to ask, rather than inventing a UI.
-- `session.idle` exists in both API generations and is the turn-completion signal.
 
 ### MCP specifics
 

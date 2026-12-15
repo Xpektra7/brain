@@ -88,6 +88,23 @@ to load it. The server exposes:
 It also serves the `brain://briefing` resource. `brain mcp-config` without `--write`
 prints the JSON entry instead.
 
+### Capture turns inside OpenCode
+
+For automatic capture and per-turn context, load the V2 plugin from `plugin/`:
+
+```jsonc
+// ~/.config/opencode/opencode.json (or a project opencode.json)
+{
+  "plugins": ["/home/xpektra/dev/brain/plugin"]
+}
+```
+
+The adapter captures each admitted user prompt, injects the briefing once per turn through
+the `context` hook, registers a `memory` tool (`search`, `read`, `context`, `add`), and fills
+in the assistant reply when the session finishes. Capture is spooled before delivery, so it
+survives the daemon being down. It is verified on OpenCode 2.5.1 but is not enabled by
+default.
+
 ### Run it as a service
 
 ```sh
@@ -187,9 +204,10 @@ extraction, exact-claim consolidation, core seeding and promotion, question answ
 contradiction resolution, manual entities with aliases and reversible merges, MCP server,
 systemd unit generation, drift canary, and backups.
 
-Not implemented yet: automatic entity creation at bank time and soft-match candidates,
-automatic core demotion, fuzzy consolidation, encrypted `age` export, and the OpenCode
-plugin capture spike (deferred until it can run in a sandbox). See [`docs/plan/07-roadmap.md`](docs/plan/07-roadmap.md) for the
+Not implemented yet: automatic entity creation at bank time, automatic core demotion,
+fuzzy consolidation, and encrypted `age` export. Soft-match entity candidates and the
+OpenCode V2 plugin adapter are implemented; the adapter is verified in a sandbox but is
+not enabled in the live OpenCode config by default. See [`docs/plan/07-roadmap.md`](docs/plan/07-roadmap.md) for the
 phase-by-phase state.
 
 ## Development

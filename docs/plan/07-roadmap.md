@@ -129,15 +129,16 @@ Deliverables:
 - MCP server. ✅ `memory_search`, `memory_context`, `memory_read`, `memory_thread`,
   `memory_entity`, `memory_add`, plus the `brain://briefing` resource;
   `memory_feedback` still open.
-- OpenCode adapter: hello-world spike first, then `chat.message` capture,
-  `session.idle` completion, `experimental.chat.system.transform` injection, `memory` tool.
+- OpenCode adapter. ✅ V2 plugin on OpenCode 2.5.1: `prompt` capture,
+  `context` injection, `tool.transform` for `memory`, and completion on
+  `session.execution.succeeded`; verified in an isolated sandbox (not enabled live).
 
 Exit criteria:
 
-- **Continuity test passes** (below).
+- **Continuity test passes** (below).  (still open: needs the adapter enabled live)
 - Briefing p95 < 2 s and within budget at 7k traces.
 - No query returns > 30% near-duplicate rows.
-- Plugin loads on OpenCode 2.4.4 (or the documented fallback is chosen).
+- Plugin loads on OpenCode 2.5.1. **Verified** in an isolated sandbox.
 - Killing the daemon mid-session loses nothing; the spool replays.
 
 ## Phase 5 — Export

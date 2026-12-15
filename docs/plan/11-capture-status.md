@@ -363,6 +363,32 @@ created a searchable engram, and an unknown tool returned `isError`. A second ru
 daemon up reported `(daemon)` and inserted exactly one row. MCP resources, prompts, and
 transport beyond stdio are not implemented yet.
 
+## OpenCode adapter (2026-12-15)
+
+OpenCode 2.5.1 accepts only the V2 plugin shape: a default export with `id` and `setup()`.
+The V1 `server()` hooks are ignored, and the `@opencode-ai/plugin` 1.18.30 types no longer
+match the runtime context. The adapter in `plugin/` is therefore written against the
+runtime V2 context:
+
+- `ctx.session.hook("prompt")` captures the admitted user prompt immediately. The event
+  carries `sessionID`, `messageID`, and `prompt.text`; the message id matches the importer's
+  turn key, so later ingest merges rather than duplicates.
+- `ctx.session.hook("context")` injects the memory instructions and briefing once per user
+  message. It sees mutable `system` parts and skips tool-driven continuations by only
+  injecting when the last request message is a user message.
+- `ctx.tool.transform(editor => editor.add(...))` registers the `memory` tool with a plain
+  JSON-Schema input (`search`, `read`, `context`, `add`).
+- `ctx.event.subscribe({ types: ["session.execution.succeeded", "session.idle"] })` plus
+  `ctx.session.context({ sessionID })` fills in the assistant text. Only assistant `text`
+  parts are used; `reasoning` is ignored.
+- Capture is spooled with `fsync` before the daemon POST, so a stopped daemon loses nothing;
+  replay is idempotent by trace id.
+
+Verified in an isolated sandbox (separate `XDG_*` dirs and `BRAIN_HOME`, a scratch daemon):
+the plugin loaded, captured the prompt, injected `[brain memory]`, the model called
+`tools.memory({ mode: "context" })`, and the completion event wrote the assistant text onto
+the same trace. The plugin is not enabled in the live OpenCode config.
+
 ## Extraction backfill and updated_at repair (2026-12-08)
 
 The full LLM backfill processed 1,044 traces in 235 batches: 1,203 facts, 1,185 new

@@ -19,10 +19,19 @@
       "name": "brain-core",
       "version": "0.0.0-phase0",
     },
+    "plugin": {
+      "name": "brain-plugin",
+      "version": "0.1.0",
+      "dependencies": {
+        "brain-core": "workspace:*",
+      },
+    },
   },
   "packages": {
     "brain-cli": ["brain-cli@workspace:cli"],
 
     "brain-core": ["brain-core@workspace:core"],
+
+    "brain-plugin": ["brain-plugin@workspace:plugin"],
   }
 }
