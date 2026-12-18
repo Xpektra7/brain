@@ -525,3 +525,31 @@ boundaries, keeps the longest non-overlapping match, scans only conversation use
 idempotent. It does not discover new entities from capitalised spans, does not resolve
 pronouns, and does not auto-merge soft matches. Candidate generation, bank-time entity
 creation, and `brain review` remain open phase-2 work.
+
+## Scheduled maintenance and auto-extraction (2026-12-18)
+
+`braind` runs one maintenance pass on startup, after each scheduled ingest, and after
+`POST /v1/ingest` while it is up:
+
+1. Reap `.done` / `.replayed` spool archives older than `BRAIN_SPOOL_RETENTION_SECONDS`
+   (default 86400; `0` reaps every finished archive). Active `.jsonl` files and malformed
+   spools are untouched.
+2. If `BRAIN_EXTRACT` is not `0` and pending conversations exist, run `extractLlm` with
+   `BRAIN_EXTRACT_LIMIT` (default 80) and `BRAIN_EXTRACT_BATCH` (default 8). Missing
+   credentials are reported in `extract.lastError` instead of crashing. The report is logged
+   as one JSON `extract` event.
+3. Apply `syncCore` (`--apply`, default confidence 0.85) so new evidence-backed identity
+   claims reach core.
+4. Run `scanEntityMentions` over active entities (5000-trace window).
+5. Commit the vault (`vault: scheduled maintenance`) so the vault git tree stays clean.
+
+The daemon reads unset environment variables from `~/.brain/env` (`KEY=VALUE`, mode 600) at
+startup, so the systemd unit gets extraction credentials without shell startup files.
+`/v1/health` and `brain status` expose `extract` (enabled, runs, lastAt, lastTraces,
+lastCreated, lastQuestions, lastError, busy) and `maintenance` (lastAt, coreCreated, mentions,
+reaped, lastError).
+
+Verified live: the daemon started with 17 pending conversations and no extractor credentials
+in its unit environment. It loaded `~/.brain/env`, extracted 17 traces into 12 engrams and 3
+questions (0 errors), created 3 core entries, reaped 42 old spool archives, committed the
+vault, and left `pending 0`, `doctor` with no warnings, and `reindex --check` with no drift.

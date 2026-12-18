@@ -8,7 +8,9 @@ import {
   appendSpool,
   brainHome,
   clip,
+  commitVault,
   dbPath,
+  extractLlm,
   finalizeSpool,
   ingestOpencode,
   initVault,
@@ -16,20 +18,54 @@ import {
   MAX_TOOL,
   openBrain,
   openVault,
+  reapSpool,
   replaySpool,
+  scanEntityMentions,
   schemaVersion,
+  syncCore,
   upsertTrace,
   type BrainDb,
   type ReplayResult,
   type TraceInput,
 } from "brain-core";
 
+function loadEnvFile(path: string): void {
+  if (!existsSync(path)) return;
+  for (const raw of readFileSync(path, "utf8").split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const cleaned = line.startsWith("export ") ? line.slice(7).trim() : line;
+    const eq = cleaned.indexOf("=");
+    if (eq <= 0) continue;
+    const key = cleaned.slice(0, eq).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+    let value = cleaned.slice(eq + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    if (process.env[key] === undefined) process.env[key] = value;
+  }
+}
+
 const home = brainHome();
+loadEnvFile(join(home, "env"));
 const socket = join(home, "braind.sock");
 const pidFile = join(home, "braind.pid");
 const lockFile = join(home, "braind.lock");
 const startedAt = Date.now();
 const ingestEverySeconds = Math.max(0, Number(process.env.BRAIN_INGEST_EVERY_SECONDS ?? 0) || 0);
+const autoExtract = !["0", "false", "off", "no"].includes((process.env.BRAIN_EXTRACT ?? "").toLowerCase());
+const extractLimit = Math.max(1, Number(process.env.BRAIN_EXTRACT_LIMIT ?? 80) || 80);
+const extractBatchSize = Math.max(1, Math.min(20, Number(process.env.BRAIN_EXTRACT_BATCH ?? 8) || 8));
+const spoolRetentionMs = (() => {
+  const seconds = process.env.BRAIN_SPOOL_RETENTION_SECONDS;
+  if (seconds === undefined) return 24 * 60 * 60 * 1000;
+  const parsed = Number(seconds);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed * 1000 : 24 * 60 * 60 * 1000;
+})();
 
 function fail(message: string): never {
   console.error(`braind: ${message}`);
@@ -143,6 +179,111 @@ const ingestState = {
 };
 let ingestBusy = false;
 
+function pendingConversations(): number {
+  return (
+    db
+      .prepare("SELECT COUNT(*) AS n FROM trace WHERE kind = 'conversation' AND extraction = 'pending'")
+      .get() as { n: number }
+  ).n;
+}
+
+function extractionConfigured(): boolean {
+  const baseUrl = process.env.BRAIN_EXTRACT_BASE_URL ?? process.env.OPENAI_BASE_URL;
+  return Boolean(baseUrl && process.env.OPENAI_API_KEY);
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+const extractState = {
+  enabled: autoExtract,
+  runs: 0,
+  lastAt: null as number | null,
+  lastTraces: null as number | null,
+  lastCreated: null as number | null,
+  lastQuestions: null as number | null,
+  lastError: null as string | null,
+};
+const maintainState = {
+  lastAt: null as number | null,
+  coreCreated: 0,
+  mentions: 0,
+  reaped: 0,
+  lastError: null as string | null,
+};
+let maintenanceBusy = false;
+let extractBusy = false;
+
+async function runMaintenance(reason: string): Promise<void> {
+  if (shuttingDown || maintenanceBusy) return;
+  maintenanceBusy = true;
+  try {
+    try {
+      maintainState.reaped += reapSpool(home, spoolRetentionMs);
+    } catch (error) {
+      maintainState.lastError = `spool reap: ${errorText(error)}`;
+    }
+
+    if (autoExtract && pendingConversations() > 0) {
+      if (!extractionConfigured()) {
+        extractState.lastError = "LLM extraction needs OPENAI_BASE_URL and OPENAI_API_KEY (or BRAIN_EXTRACT_*)";
+      } else if (!extractBusy) {
+        extractBusy = true;
+        try {
+          const report = await extractLlm(db, vault, { limit: extractLimit, batchSize: extractBatchSize });
+          extractState.runs += 1;
+          extractState.lastAt = Date.now();
+          extractState.lastTraces = report.traces;
+          extractState.lastCreated = report.created;
+          extractState.lastQuestions = report.questions;
+          extractState.lastError = report.errors > 0 ? `${report.errors} error(s)` : null;
+          console.log(
+            JSON.stringify({
+              event: "extract",
+              reason,
+              run: report.runId,
+              model: report.model,
+              traces: report.traces,
+              created: report.created,
+              linked: report.linked,
+              disputed: report.disputed,
+              questions: report.questions,
+              errors: report.errors,
+            }),
+          );
+        } catch (error) {
+          extractState.lastError = errorText(error);
+          console.error(`braind: scheduled extraction failed: ${extractState.lastError}`);
+        } finally {
+          extractBusy = false;
+        }
+      }
+    }
+
+    try {
+      const core = syncCore(db, vault, { apply: true });
+      maintainState.coreCreated += core.created.length;
+    } catch (error) {
+      maintainState.lastError = `core sync: ${errorText(error)}`;
+    }
+    try {
+      const scan = scanEntityMentions(db, null, { limit: 5000 });
+      maintainState.mentions += scan.mentions;
+    } catch (error) {
+      maintainState.lastError = `entity scan: ${errorText(error)}`;
+    }
+    try {
+      commitVault(vault, "vault: scheduled maintenance");
+    } catch (error) {
+      maintainState.lastError = `vault commit: ${errorText(error)}`;
+    }
+    maintainState.lastAt = Date.now();
+  } finally {
+    maintenanceBusy = false;
+  }
+}
+
 function periodicIngest(): void {
   if (ingestBusy || shuttingDown) return;
   ingestBusy = true;
@@ -169,6 +310,7 @@ function periodicIngest(): void {
     ingestState.lastError = error instanceof Error ? error.message : String(error);
   } finally {
     ingestBusy = false;
+    void runMaintenance("ingest");
   }
 }
 
@@ -255,6 +397,8 @@ const server = Bun.serve({
             replayed: replay.replayed,
             errors: replay.errors,
           },
+          extract: { ...extractState, busy: extractBusy, limit: extractLimit, batchSize: extractBatchSize },
+          maintenance: { ...maintainState },
         });
       }
 
@@ -283,6 +427,7 @@ const server = Bun.serve({
           limit: typeof body.limit === "number" ? body.limit : undefined,
         });
         const after = counts();
+        setTimeout(() => void runMaintenance("ingest"), 0);
         return json({
           ...report,
           addedConversations: after.traces - before.traces,
@@ -352,3 +497,4 @@ if (ingestEverySeconds > 0) {
   setInterval(periodicIngest, ingestEverySeconds * 1000);
   console.log(JSON.stringify({ event: "ingest-scheduled", everySeconds: ingestEverySeconds }));
 }
+setTimeout(() => void runMaintenance("startup"), 500);

@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   activeSpoolPath,
   appendSpool,
   finalizeSpool,
+  reapSpool,
   replaySpool,
   spoolDir,
   spoolFiles,
@@ -79,6 +80,34 @@ test("finalize prevents a clean shutdown from replaying", () => {
     });
     expect(result.replayed).toBe(0);
     expect(readdirSync(spoolDir(home))).toContain(file.split("/").pop()!.replace(/\.jsonl$/, ".done"));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("reapSpool removes only old finished spool archives", () => {
+  const home = mkdtempSync("/tmp/opencode/brain-spool-reap-");
+  try {
+    const dir = spoolDir(home);
+    const done = join(dir, "a.done");
+    const replayed = join(dir, "b.replayed");
+    const fresh = join(dir, "c.done");
+    const live = activeSpoolPath(home, 7);
+    for (const file of [done, replayed, fresh, live]) appendSpool(home, record(file), file);
+
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    utimesSync(done, old, old);
+    utimesSync(replayed, old, old);
+
+    expect(reapSpool(home, 24 * 60 * 60 * 1000)).toBe(2);
+    expect(existsSync(done)).toBe(false);
+    expect(existsSync(replayed)).toBe(false);
+    expect(existsSync(fresh)).toBe(true);
+    expect(existsSync(live)).toBe(true);
+
+    expect(reapSpool(home, 0)).toBe(1);
+    expect(existsSync(fresh)).toBe(false);
+    expect(existsSync(live)).toBe(true);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

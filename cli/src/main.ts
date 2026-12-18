@@ -1943,6 +1943,21 @@ async function cmdStatus(): Promise<void> {
     console.log(`ingest      every ${health.ingest.everySeconds}s · ${last}`);
     if (health.ingest.lastError) console.log(`            last error: ${health.ingest.lastError}`);
   }
+  if (health.extract) {
+    const e = health.extract;
+    const last = e.lastAt
+      ? `${e.lastTraces ?? 0} traces → ${e.lastCreated ?? 0} engrams at ${when(e.lastAt)}`
+      : "not yet";
+    console.log(`extract     ${e.enabled === false ? "off" : "auto"}${e.busy ? " (running)" : ""} · ${last}`);
+    if (e.lastError) console.log(`            last error: ${e.lastError}`);
+  }
+  if (health.maintenance?.lastAt) {
+    const m = health.maintenance;
+    console.log(
+      `maintenance ${m.coreCreated ?? 0} core created · ${m.mentions ?? 0} mentions · ${m.reaped ?? 0} spool files reaped`,
+    );
+    if (m.lastError) console.log(`            last error: ${m.lastError}`);
+  }
 }
 
 function cmdConsolidate(): void {

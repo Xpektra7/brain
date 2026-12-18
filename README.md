@@ -114,7 +114,18 @@ systemctl --user enable --now brain.service
 ```
 
 `brain unit` prints the unit; `--install` writes it to
-`$XDG_CONFIG_HOME/systemd/user/brain.service` and never enables it for you.
+`$XDG_CONFIG_HOME/systemd/user/brain.service` and never enables it for you. The unit already
+has `Restart=on-failure`; use `loginctl enable-linger "$USER"` if it should start at boot
+before any login session.
+
+The daemon runs maintenance on startup and after every scheduled ingest (and after
+`brain ingest` while it is up): it reaps finished `.done`/`.replayed` spool files older than
+24 hours, auto-extracts pending conversations with the LLM, applies `brain core sync`, scans
+entity mentions, and commits the vault. Extraction credentials can live in
+`~/.brain/env` (`KEY=VALUE` lines, mode 600) so the systemd unit sees them without shell
+startup files. Set `BRAIN_EXTRACT=0` to disable automatic extraction; `BRAIN_EXTRACT_LIMIT`,
+`BRAIN_EXTRACT_BATCH`, and `BRAIN_SPOOL_RETENTION_SECONDS` tune it. `brain status` reports
+the last extraction and maintenance pass.
 
 ## Extraction
 
@@ -126,6 +137,8 @@ bun run brain extract --llm --dry-run
 
 LLM extraction uses `OPENAI_BASE_URL` / `OPENAI_API_KEY` (or `BRAIN_EXTRACT_*`), defaults to
 `deepseek-v4.1-flash:free`, and stores its bookkeeping in `extraction_run` and `model_call`.
+When `braind` is running, pending conversations are extracted automatically on startup and
+after each scheduled ingest (unless `BRAIN_EXTRACT=0`).
 Failed batches are split to isolate the poison trace; failed traces stay queued and are
 reported by `brain doctor`, never dropped.
 

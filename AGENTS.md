@@ -61,5 +61,10 @@ why; this file covers how to work in the code.
 - `BRAIN_HOME` defaults to `~/.brain`.
 - `BRAIN_SOURCE_DB` / `BRAIN_SOURCE_KEY` override the OpenCode source for daemon ingest.
 - `BRAIN_INGEST_EVERY_SECONDS` enables scheduled ingest in `braind`.
-- Extraction uses `OPENAI_BASE_URL` / `OPENAI_API_KEY` or `BRAIN_EXTRACT_*`.
+- Extraction uses `OPENAI_BASE_URL` / `OPENAI_API_KEY` or `BRAIN_EXTRACT_*`. The daemon also
+  loads unset variables from `~/.brain/env` (`KEY=VALUE`, mode 600) for systemd.
+- Daemon maintenance runs on startup and after ingest: reaps `.done`/`.replayed` spool files
+  (`BRAIN_SPOOL_RETENTION_SECONDS`, default 86400), auto-extracts pending conversations
+  (`BRAIN_EXTRACT=0` disables; `BRAIN_EXTRACT_LIMIT`, `BRAIN_EXTRACT_BATCH`), runs core sync
+  and entity scan, and commits the vault.
 - Tests use `/tmp/opencode/...` scratch directories.

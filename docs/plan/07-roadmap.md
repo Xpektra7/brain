@@ -51,7 +51,9 @@ write path, `brain reindex`, `brain sync`, the single-writer `braind` daemon wit
 crash-safe spool, `start`/`stop`/`status`, optional interval ingest inside the daemon, the `reindex --check` drift canary, rule/LLM
 extraction (`brain extract --rules|--llm`), and a generated systemd user unit (`brain unit`)
 are live and verified on scratch data. The
-OpenCode plugin spike is still open and remains deferred until it can run in a sandbox.
+OpenCode V2 plugin adapter is live on OpenCode 2.5.1, and the daemon runs maintenance on
+startup and after scheduled ingest: spool reap, auto-extraction, core sync, entity scan, and
+vault commit.
 Phase 2 entity creation, decisions/threads from extraction, automatic core demotion, and
 fuzzy consolidation are still open. Manual
 promotion is live via `brain core promote`; rule-based core seeding with negations excluded
@@ -131,11 +133,11 @@ Deliverables:
   `memory_feedback` still open.
 - OpenCode adapter. ✅ V2 plugin on OpenCode 2.5.1: `prompt` capture,
   `context` injection, `tool.transform` for `memory`, and completion on
-  `session.execution.succeeded`; verified in an isolated sandbox (not enabled live).
+  `session.execution.succeeded`; verified in an isolated sandbox and enabled live.
 
 Exit criteria:
 
-- **Continuity test passes** (below).  (still open: needs the adapter enabled live)
+- **Continuity test passes** (below).
 - Briefing p95 < 2 s and within budget at 7k traces.
 - No query returns > 30% near-duplicate rows.
 - Plugin loads on OpenCode 2.5.1. **Verified** in an isolated sandbox.

@@ -7,6 +7,8 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
+  statSync,
+  unlinkSync,
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -87,4 +89,24 @@ export function replaySpool(home: string, apply: (record: SpoolRecord) => void):
 export function finalizeSpool(file: string | null): void {
   if (!file || !existsSync(file)) return;
   renameSync(file, file.replace(/\.jsonl$/, ".done"));
+}
+
+export function reapSpool(home: string, maxAgeMs = 24 * 60 * 60 * 1000, now = Date.now()): number {
+  const dir = spoolDir(home);
+  if (!existsSync(dir)) return 0;
+  let removed = 0;
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith(".done") && !name.endsWith(".replayed")) continue;
+    const file = join(dir, name);
+    try {
+      const info = statSync(file);
+      if (!info.isFile()) continue;
+      if (maxAgeMs > 0 && now - info.mtimeMs < maxAgeMs) continue;
+      unlinkSync(file);
+      removed += 1;
+    } catch {
+      // Best effort: files that vanish or cannot be removed are retried next pass.
+    }
+  }
+  return removed;
 }

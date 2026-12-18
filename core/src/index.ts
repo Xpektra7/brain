@@ -176,6 +176,7 @@ export {
   activeSpoolPath,
   appendSpool,
   finalizeSpool,
+  reapSpool,
   replaySpool,
   spoolDir,
   spoolFiles,
