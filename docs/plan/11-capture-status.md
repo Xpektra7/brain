@@ -534,10 +534,11 @@ creation, and `brain review` remain open phase-2 work.
 1. Reap `.done` / `.replayed` spool archives older than `BRAIN_SPOOL_RETENTION_SECONDS`
    (default 86400; `0` reaps every finished archive). Active `.jsonl` files and malformed
    spools are untouched.
-2. If `BRAIN_EXTRACT` is not `0` and pending conversations exist, run `extractLlm` with
-   `BRAIN_EXTRACT_LIMIT` (default 80) and `BRAIN_EXTRACT_BATCH` (default 8). Missing
-   credentials are reported in `extract.lastError` instead of crashing. The report is logged
-   as one JSON `extract` event.
+2. If `BRAIN_EXTRACT` is not `0` and pending conversations exist, run `extractLlm` in rounds
+   (up to 10) with `BRAIN_EXTRACT_LIMIT` (default 80 per round) and `BRAIN_EXTRACT_BATCH`
+   (default 8) until no pending conversations remain. Missing credentials are reported in
+   `extract.lastError` instead of crashing. The totals are logged as one JSON `extract`
+   event.
 3. Apply `syncCore` (`--apply`, default confidence 0.85) so new evidence-backed identity
    claims reach core.
 4. Run `scanEntityMentions` over active entities (5000-trace window).

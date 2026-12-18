@@ -231,25 +231,47 @@ async function runMaintenance(reason: string): Promise<void> {
       } else if (!extractBusy) {
         extractBusy = true;
         try {
-          const report = await extractLlm(db, vault, { limit: extractLimit, batchSize: extractBatchSize });
-          extractState.runs += 1;
+          let traces = 0;
+          let created = 0;
+          let linked = 0;
+          let disputed = 0;
+          let questions = 0;
+          let errors = 0;
+          let rounds = 0;
+          let runId: string | null = null;
+          let model: string | null = null;
+          while (rounds < 10 && !shuttingDown && pendingConversations() > 0) {
+            const report = await extractLlm(db, vault, { limit: extractLimit, batchSize: extractBatchSize });
+            rounds += 1;
+            runId = report.runId;
+            model = report.model ?? model;
+            traces += report.traces;
+            created += report.created;
+            linked += report.linked;
+            disputed += report.disputed;
+            questions += report.questions;
+            errors += report.errors;
+            if (report.traces === 0) break;
+          }
+          extractState.runs += rounds;
           extractState.lastAt = Date.now();
-          extractState.lastTraces = report.traces;
-          extractState.lastCreated = report.created;
-          extractState.lastQuestions = report.questions;
-          extractState.lastError = report.errors > 0 ? `${report.errors} error(s)` : null;
+          extractState.lastTraces = traces;
+          extractState.lastCreated = created;
+          extractState.lastQuestions = questions;
+          extractState.lastError = errors > 0 ? `${errors} error(s)` : null;
           console.log(
             JSON.stringify({
               event: "extract",
               reason,
-              run: report.runId,
-              model: report.model,
-              traces: report.traces,
-              created: report.created,
-              linked: report.linked,
-              disputed: report.disputed,
-              questions: report.questions,
-              errors: report.errors,
+              run: runId,
+              model,
+              rounds,
+              traces,
+              created,
+              linked,
+              disputed,
+              questions,
+              errors,
             }),
           );
         } catch (error) {
