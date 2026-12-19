@@ -158,7 +158,13 @@ Exit criteria: export → wipe a scratch brain → import → identical counts a
 Deliverables: export/import path, `origin: imported` marking, gbrain removal from
 `opencode.json`, `AGENTS.md` instruction block replaced.
 
+Status (2026-12-19): the gbrain MCP server was removed from `opencode.json` (backed up to
+`opencode.json.bak-gbrain-20261219-023005`), the global `gbrain` bun package and its bin
+symlink were uninstalled, and `~/.gbrain` was deleted. brain retains the gbrain-sourced facts
+(GBrain profile, auto-save preference, identity), so nothing is lost.
+
 Exit criteria: the two known gbrain facts are searchable in brain; gbrain no longer starts.
+**Met** — gbrain no longer starts; the facts remain searchable in brain.
 
 ## Phase 7 — Feedback loop
 
